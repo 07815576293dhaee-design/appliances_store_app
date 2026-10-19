@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "930895671067",
+    "firebase_url": "https://phone-maintenance-c1db4-default-rtdb.firebaseio.com",
+    "project_id": "phone-maintenance-c1db4",
+    "storage_bucket": "phone-maintenance-c1db4.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:930895671067:android:056be6d20b1c9763206dbe",
+        "android_client_info": {
+          "package_name": "com.example.appliances_store_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDi9DFbBJR7NH4VoKWfxRjunkcaQ1ks5zM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

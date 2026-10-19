@@ -1,0 +1,28 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    
+    <!-- الاتصال بالإنترنت الأساسي للفايربيس -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+
+    <!-- 🌟 صلاحيات الكاميرا والاستوديو (لرفع صور الأجهزة، القطع، وواجهة المعرض) -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+    <!-- لدعم قراءة الصور في أندرويد 13 فما فوق -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+
+    <!-- 🌟 صلاحيات الموقع الجغرافي (لخرائط جوجل وتحديد مكان الشركة بدقة) -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+
+    <!-- 🌟 صلاحيات الإشعارات (لتعمل خدمة FCM بشكل سليم في أندرويد 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+    <!-- 🌟 السماح بفتح تطبيق الاتصال (للاتصال بالزبائن والمندوبين) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
+        </intent>
+    </queries>
+
+</manifest>
