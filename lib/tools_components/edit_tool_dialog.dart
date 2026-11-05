@@ -7,11 +7,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:get/get.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../controller/orders_controller.dart';
-import '../../controller/delivery_controller.dart';
 import 'add_tool_dialog.dart'; // 🌟 استدعاء كلاس ThousandsSeparatorInputFormatter
 
-void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String docId, String? category, OrdersController controller, DeliveryController deliveryCtrl) {
-  
+void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String docId, String? category, OrdersController controller) {  
   String formatInitialNumber(dynamic value) {
     if (value == null) return '';
     String str = value.toString().replaceAll(',', '');
@@ -40,11 +38,19 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
   bool isPublishing = false;
   String currentImageUrl = tool['imagePath'] ?? '';
 
- bool isInstallment = tool['isInstallment'] ?? false;
+  bool isInstallment = tool['isInstallment'] ?? false;
   String currentMerchantType = controller.shopData['merchantType'] ?? 'هواتف';
   final TextEditingController installmentPriceCtrl = TextEditingController(text: formatInitialNumber(tool['installmentPrice']));
   final TextEditingController monthlyInstallmentCtrl = TextEditingController(text: formatInitialNumber(tool['monthlyInstallment']));
-  
+
+  // 🌟 متغيرات الترويج عند التعديل 🌟
+  bool isPromoted = tool['isPromoted'] == true;
+  String initialPromo = formatInitialNumber(tool['promoReward']);
+  final TextEditingController promoRewardCtrl = TextEditingController(
+    text: initialPromo.isNotEmpty ? initialPromo : '1,000',
+  );
+  final bool canUsePromo = (category != 'اكسسوارات') && (tool['isAccessory'] != true);
+
   Widget buildEditField(String hint, TextEditingController ctrl, {TextInputType type = TextInputType.text, int maxLines = 1, List<TextInputFormatter>? formatters, int? maxLength}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6.0),
@@ -115,7 +121,7 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                   buildEditField("سعر النقد *", priceCtrl, type: TextInputType.number, formatters: [ThousandsSeparatorInputFormatter()]),
                   buildEditField("العدد المتوفر *", quantityCtrl, type: TextInputType.number),
                   
-                 Padding(
+                  Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6.0),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -141,6 +147,66 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                     buildEditField("القسط الشهري *", monthlyInstallmentCtrl, type: TextInputType.number, formatters: [ThousandsSeparatorInputFormatter()]),
                   ],
 
+                  // 🌟 قسم تعديل الترويج والمكافأة 🌟
+                  if (canUsePromo) ...[
+                    Container(
+                      margin: const EdgeInsets.symmetric(vertical: 6.0),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: isPromoted ? Colors.amber.shade50 : Colors.grey.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isPromoted ? Colors.amber.shade600 : Colors.grey.shade300,
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Expanded(
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.campaign_rounded, color: Colors.orange, size: 22),
+                                    SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        "تفعيل الترويج للجهاز",
+                                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    isPromoted ? "نعم" : "لا",
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange.shade800),
+                                  ),
+                                  Switch(
+                                    value: isPromoted,
+                                    activeColor: Colors.orange.shade800,
+                                    onChanged: (val) => setState(() => isPromoted = val),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          if (isPromoted)
+                            buildEditField(
+                              "مبلغ المكافأة للمروج (د.ع) *",
+                              promoRewardCtrl,
+                              type: TextInputType.number,
+                              formatters: [ThousandsSeparatorInputFormatter()],
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+
                   buildEditField("تفاصيل أخرى ", detailsCtrl, type: TextInputType.multiline, maxLines: 3, maxLength: 75),
                 ],
               ),
@@ -151,10 +217,9 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   TextButton(onPressed: isPublishing ? null : () => Navigator.pop(ctx), child: Text("إلغاء", style: TextStyle(color: isPublishing ? Colors.grey.shade400 : Colors.grey, fontWeight: FontWeight.bold))),
-                 ElevatedButton(
+                  ElevatedButton(
                     style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0083B0), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
                     onPressed: isPublishing ? null : () async {
-                      
                       if (toolNameCtrl.text.trim().isEmpty || priceCtrl.text.trim().isEmpty || quantityCtrl.text.trim().isEmpty) {
                          Get.snackbar('تنبيه', 'يجب ملء جميع الحقول الإجبارية', backgroundColor: Colors.red.withOpacity(0.9), colorText: Colors.white);
                          return;
@@ -226,8 +291,12 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                           finalImageUrl = await storageRef.getDownloadURL();
                         }
 
-                        int quantityAsInt = int.tryParse(quantityCtrl.text.trim()) ?? 0;
+                        int quantityAsInt = int.tryParse(quantityCtrl.text.replaceAll(',', '').trim()) ?? 0;
                         String targetCategoryName = currentMerchantType.contains('كهربائيات') ? 'كهربائيات' : 'الأجهزة ';
+
+                        final int updatedPromoAmount = (canUsePromo && isPromoted)
+                            ? (int.tryParse(promoRewardCtrl.text.replaceAll(',', '').trim()) ?? 0)
+                            : 0;
 
                         Map<String, dynamic> updatedData = {
                           'partName': toolNameCtrl.text.trim(),
@@ -242,6 +311,8 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                           'installmentPrice': isInstallment ? installmentPriceCtrl.text.replaceAll(',', '').trim() : "0",
                           'monthlyInstallment': isInstallment ? monthlyInstallmentCtrl.text.replaceAll(',', '').trim() : "0",
                           'monthsCount': monthsCount,
+                          'isPromoted': canUsePromo && isPromoted && updatedPromoAmount > 0,
+                          'promoReward': (canUsePromo && isPromoted) ? updatedPromoAmount : 0,
                         };
                         
                         if (newSelectedImage != null) updatedData['imagePath'] = finalImageUrl;
@@ -253,7 +324,7 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                           await FirebaseFirestore.instance.collection('spare_parts_new').doc(docId).delete();
                           
                           String shopPhoneForCompany = controller.shopPhone; 
-                         await FirebaseFirestore.instance.collection('company_notifications').add({
+                          await FirebaseFirestore.instance.collection('company_notifications').add({
                             'title': '⚠️ نفاد أداة',
                             'body': 'الجهاز  (${toolNameCtrl.text.trim()}) أصبح عدده صفر.',
                             'shopPhone': shopPhoneForCompany,
@@ -280,8 +351,10 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                             'installmentPrice': isInstallment ? installmentPriceCtrl.text.replaceAll(',', '').trim() : "0",
                             'monthlyInstallment': isInstallment ? monthlyInstallmentCtrl.text.replaceAll(',', '').trim() : "0",
                             'monthsCount': monthsCount,
-                          }, SetOptions(merge: true));
-                          
+                            'isPromoted': canUsePromo && isPromoted && updatedPromoAmount > 0,
+                            'promoReward': (canUsePromo && isPromoted) ? updatedPromoAmount : 0,
+                          }, SetOptions(merge: true)); 
+
                           try {
                             var notifs = await FirebaseFirestore.instance.collection('company_notifications').where('targetId', isEqualTo: docId).get();
                             for (var doc in notifs.docs) { await doc.reference.delete(); }

@@ -6,23 +6,20 @@ import '../views/banned_screen.dart';
 import 'dart:math' as math;
 import 'dart:async';
 import 'dart:convert';
-import 'delivery_controller.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 class OrdersController extends GetxController {
   StreamSubscription? banSubscription;
   RxBool isLoading = true.obs;
-  RxBool isDeliveryAvailable = false.obs;
-  RxDouble deliveryRadius = 5.0.obs;
-
+  
   String shopPhone = '';
-  Map<String, dynamic> shopData = {};
+  RxMap<String, dynamic> shopData = <String, dynamic>{}.obs; // 🌟 تحويلها لـ RxMap تفاعلية
   double? shopLat;
   double? shopLng;
 
-RxInt unreadNotifications = 0.obs;
+  RxInt unreadNotifications = 0.obs;
   DateTime? lastSeenNotifications;
-  String? targetAutoOpenPartId; // 🌟 حصري لقسم العروض (قطع الغيار)
-  String? targetAutoOpenToolId; // 🌟 حصري لقسم الأدوات
+  String? targetAutoOpenPartId;
+  String? targetAutoOpenToolId;
  
   @override
   void onInit() {
@@ -32,29 +29,38 @@ RxInt unreadNotifications = 0.obs;
 
   @override
   void onClose() {
-   
+    banSubscription?.cancel(); // 🌟 إغلاق الاستماع عند تسجيل الخروج
     super.onClose();
   }
 
  Future<void> _initializeData() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      shopPhone = prefs.getString('shop_phone') ?? '';
+      String savedPhone = prefs.getString('shop_phone') ?? '';
+      if (savedPhone.isNotEmpty) {
+        shopPhone = savedPhone.replaceAll(RegExp(r'[^\d]'), '');
+        if (shopPhone.startsWith('964')) shopPhone = '0${shopPhone.substring(3)}';
+        if (shopPhone.startsWith('00964')) shopPhone = '0${shopPhone.substring(5)}';
+      }
+
+      // قراءة الكاش فوراً
+      String? cached = prefs.getString('cached_shop_data');
+      if (cached != null && cached.isNotEmpty && shopData.isEmpty) {
+        try {
+          shopData.assignAll(Map<String, dynamic>.from(jsonDecode(cached)));
+          isLoading.value = false; // 🌟 فتح الواجهة فوراً بالكاش بدون انتظار
+        } catch (_) {}
+      }
       
-      // جلب تاريخ آخر مشاهدة للإشعارات
       String? lastSeenStr = prefs.getString('last_seen_notifications');
       if (lastSeenStr != null) {
         lastSeenNotifications = DateTime.parse(lastSeenStr);
       }
 
       if (shopPhone.isNotEmpty) {
-        // 🌟 تعديل جوهري: ننتظر جلب البيانات من السيرفر (Firebase) أولاً لضمان وجود حقل merchantType
         await fetchShopData(); 
-     
         listenToBanStatus(); 
-        
         await saveDeviceToken();
-        
       } else {
         isLoading.value = false;
       }
@@ -63,41 +69,21 @@ RxInt unreadNotifications = 0.obs;
     }
   }
 
-Future<void> fetchShopData() async {
+  Future<void> fetchShopData() async {
     try {
       var snapshot = await FirebaseFirestore.instance.collection('shops').where('phone', isEqualTo: shopPhone).get();
-     if (snapshot.docs.isNotEmpty) {
-        shopData = snapshot.docs.first.data();
+      if (snapshot.docs.isNotEmpty) {
+        shopData.assignAll(snapshot.docs.first.data());
         shopLat = shopData['latitude']?.toDouble();
         shopLng = shopData['longitude']?.toDouble();
-        isDeliveryAvailable.value = shopData['isDeliveryAvailable'] ?? false;
-        deliveryRadius.value = shopData['deliveryRadius']?.toDouble() ?? 5.0;
-        
-      
-       // 🌟 استرجاع أسعار ومناطق التوصيل من السيرفر بعد مسح التطبيق 🌟
-        final deliveryCtrl = Get.put(DeliveryController());
-        
-        if (shopData['regionPrices'] != null) {
-          Map<String, dynamic> dbPrices = shopData['regionPrices'];
-          deliveryCtrl.regionPrices.assignAll(dbPrices.map((key, value) => MapEntry(key, (value as num).toDouble())));
-        }
-        
-        if (shopData['extraGovernorates'] != null) {
-          List<dynamic> dbGovs = shopData['extraGovernorates'];
-          deliveryCtrl.extraGovernorates.assignAll(dbGovs.map((e) => e.toString()).toList());
-        }
-        
-        // حفظها محلياً لكي لا يحتاج لسحبها مرة أخرى
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('regionPrices', json.encode(deliveryCtrl.regionPrices));
-        await prefs.setStringList('extraGovernorates', deliveryCtrl.extraGovernorates.toList());
-        // 🌟 نهاية الإضافة 🌟
 
-        // حفظ البيانات محلياً للمرة القادمة
-        await prefs.setString('cached_shop_data', jsonEncode(shopData));
+        final prefs = await SharedPreferences.getInstance();
+        Map<String, dynamic> cacheableMap = Map<String, dynamic>.from(shopData);
+        cacheableMap.removeWhere((key, value) => value is Timestamp);
+        await prefs.setString('cached_shop_data', jsonEncode(cacheableMap));
       }
     } catch (e) {
-      // تجاهل الخطأ لكي لا يتعطل التطبيق
+      // تجاهل الخطأ
     } finally {
       isLoading.value = false; 
     }
@@ -112,57 +98,10 @@ Future<void> fetchShopData() async {
 
 
  // تحديث حالة التوصيل للشركة فقط (فكرة عبقرية وسريعة جداً)
-  void toggleDelivery(bool value) {
-    isDeliveryAvailable.value = value;
-    if (value) deliveryRadius.value = 5.0; 
-    
-    String currentPhone = shopData['phone'] ?? shopPhone;
+  
+  
 
-    if (currentPhone.isNotEmpty) {
-      // تحديث ملف الشركة فقط بجزء من الثانية
-      FirebaseFirestore.instance.collection('shops').where('phone', isEqualTo: currentPhone).get().then((snapshot) {
-        if(snapshot.docs.isNotEmpty) {
-           snapshot.docs.first.reference.update({
-              'isDeliveryAvailable': value,
-              'deliveryRadius': deliveryRadius.value,
-           });
-        }
-      });
-    }
-  }
-  void updateDeliveryRadius(double radius) {
-    deliveryRadius.value = radius; // تحديث القيمة في الواجهة مباشرة عبر GetX
-    
-    // حفظ الرقم الجديد في فايرستور لكي يتعرف عليه تطبيق الزبون (فوني)
-    if (shopPhone.isNotEmpty) {
-      FirebaseFirestore.instance
-          .collection('shops')
-          .where('phone', isEqualTo: shopPhone)
-          .get()
-          .then((snapshot) {
-        if(snapshot.docs.isNotEmpty) {
-           snapshot.docs.first.reference.update({
-              'deliveryRadius': radius,
-           });
-        }
-      });
-    }
-  }
-
-  double calculateDistance(double lat1, double lon1, double lat2, double lon2) {
-    const double R = 6371; 
-    double dLat = (lat2 - lat1) * (math.pi / 180);
-    double dLon = (lon2 - lon1) * (math.pi / 180);
-    double a = math.sin(dLat / 2) * math.sin(dLat / 2) + 
-               math.cos(lat1 * (math.pi / 180)) * math.cos(lat2 * (math.pi / 180)) * math.sin(dLon / 2) * math.sin(dLon / 2);
-    double c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
-    return R * c; 
-  }
-
- 
-
-
-
+  
   void listenToBanStatus() {
     banSubscription = FirebaseFirestore.instance
         .collection('shops')
@@ -174,8 +113,7 @@ Future<void> fetchShopData() async {
         var currentData = doc.data();
 
         // 🌟 الحل السحري: تحديث بيانات المحل (بما فيها العمولة) لحظياً من الفايربيس
-        shopData = currentData;
-       
+shopData.assignAll(currentData);       
         isLoading.value = true;
         isLoading.value = false;
 

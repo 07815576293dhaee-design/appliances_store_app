@@ -5,7 +5,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart'; // 👈 لإدارة التخزين (تسجيل الخروج)
 import '../main.dart';
 import 'package:get/get.dart';
+// في أعلى الملف (أضف الاستيرادين الجديدين تحت orders_controller):
 import '../controller/orders_controller.dart';
+import '../controller/trader_orders_controller.dart';
 class ShopProfileScreen extends StatelessWidget {
   final Map<String, dynamic> shopData;
  const ShopProfileScreen({super.key, required this.shopData});
@@ -141,12 +143,16 @@ class ShopProfileScreen extends StatelessWidget {
       } catch (e) {
         debugPrint("خطأ في مسح توكن الإشعارات: $e");
       }
-      // 1. مسح رقم الهاتف والبيانات المؤقتة القديمة من الجهاز تماماً
+    // 1. مسح رقم الهاتف والبيانات المؤقتة القديمة من الجهاز تماماً
       await prefs.remove('shop_phone');
       await prefs.remove('cached_shop_data');
+      await prefs.remove('regionPrices');
+      await prefs.remove('extraGovernorates');
       
-      // 2. تدمير كلاس إدارة الحالة القديم وحذفه من الذاكرة المؤقتة (RAM)
-      Get.delete<OrdersController>();
+      // 🌟 2. تدمير جميع الكلاسات من الذاكرة (RAM) بـ force: true لإنهاء حساب الشركة القديم تماماً
+      Get.delete<OrdersController>(force: true);
+      Get.delete<TraderOrdersController>(force: true);
+     
 
       if (context.mounted) {
         Navigator.pushAndRemoveUntil(

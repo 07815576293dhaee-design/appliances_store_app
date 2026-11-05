@@ -6,12 +6,11 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../controller/orders_controller.dart';
 import '../controller/trader_orders_controller.dart';
 import '../views/orders_screen.dart'; 
-import '../controller/delivery_controller.dart';
 
 void showTraderNotificationsBottomSheet({
   required BuildContext context,
   required int unreadCompanyNotifsCount,
-  required List<Map<String, dynamic>> latestCompanyNotifs,
+  required List latestCompanyNotifs,
   required VoidCallback onSeen,
 }) {
   int initialIndex = (unreadCompanyNotifsCount > 0) ? 2 : 0; 
@@ -155,7 +154,6 @@ void showTraderNotificationsBottomSheet({
   
   // 🌟 التنظيف السحري للذاكرة 🌟
   Get.delete<OrdersController>(force: true);
-  Get.delete<DeliveryController>(force: true);
   Get.delete<TraderOrdersController>(force: true);
 
   Future.delayed(const Duration(milliseconds: 150), () {
@@ -234,7 +232,6 @@ void showTraderNotificationsBottomSheet({
     } else {
       // 🌟 تنظيف الذاكرة فقط إذا كنا سننتقل للشاشة الرئيسية 🌟
       Get.delete<OrdersController>(force: true);
-      Get.delete<DeliveryController>(force: true);
       Get.delete<TraderOrdersController>(force: true);
       
       Get.offAll(() => const OrdersScreen(initialTab: 3)); 
@@ -292,7 +289,6 @@ void showTraderNotificationsBottomSheet({
   
   // 🌟 التنظيف السحري للذاكرة لضمان عمل الجرس 🌟
   Get.delete<OrdersController>(force: true);
-  Get.delete<DeliveryController>(force: true);
   Get.delete<TraderOrdersController>(force: true);
 
   Future.delayed(const Duration(milliseconds: 150), () {

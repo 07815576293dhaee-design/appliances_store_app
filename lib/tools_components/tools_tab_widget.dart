@@ -5,7 +5,6 @@ import 'package:get/get.dart';
 import 'package:flutter/rendering.dart'; 
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../controller/orders_controller.dart';
-import '../../controller/delivery_controller.dart';
 import 'tool_card_item.dart';
 import 'add_tool_dialog.dart';
 import 'edit_tool_dialog.dart';
@@ -21,7 +20,6 @@ class ToolsTabWidget extends StatefulWidget {
 class _ToolsTabWidgetState extends State<ToolsTabWidget> {
   final ScrollController _scrollController = ScrollController();
   final OrdersController controller = Get.find<OrdersController>();
-  final DeliveryController deliveryCtrl = Get.put(DeliveryController());
   final RxBool _isButtonVisible = true.obs; 
 
   @override
@@ -184,7 +182,7 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
 
                     Future.delayed(const Duration(milliseconds: 600), () {
                       if (context.mounted) {
-                        showEditToolDialog(context, toolData, targetTool.id, correctCategory, controller, deliveryCtrl);
+                        showEditToolDialog(context, toolData, targetTool.id, correctCategory, controller);
                       }
                     });
                   }
@@ -202,8 +200,7 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
                     tool: tool,
                     docId: docId,
                     category: widget.category,
-                    onEdit: () => showEditToolDialog(context, tool, docId, widget.category, controller, deliveryCtrl),
-                    onDelete: () => _confirmDelete(docId, widget.category ?? ''),
+onEdit: () => showEditToolDialog(context, tool, docId, widget.category, controller),                    onDelete: () => _confirmDelete(docId, widget.category ?? ''),
                     onImageTap: (imgUrl) => _showFullScreenImage(context, imgUrl),
                   );
                 },
@@ -222,8 +219,7 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
               elevation: 4,
               borderRadius: BorderRadius.circular(30),
               child: InkWell(
-                onTap: () => showAddToolDialog(context, widget.category, controller, deliveryCtrl), 
-                borderRadius: BorderRadius.circular(30),
+onTap: () => showAddToolDialog(context, widget.category, controller),                borderRadius: BorderRadius.circular(30),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                   decoration: BoxDecoration(color: const Color(0xFF0083B0), borderRadius: BorderRadius.circular(30)),

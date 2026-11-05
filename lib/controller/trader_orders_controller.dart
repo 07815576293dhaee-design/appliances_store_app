@@ -2,12 +2,14 @@ import 'package:get/get.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:async'; // 🌟 تمت الإضافة لدعم StreamSubscription
 
 class TraderOrdersController extends GetxController {
   RxList<QueryDocumentSnapshot> incomingOrders = <QueryDocumentSnapshot>[].obs;
   RxBool isLoading = true.obs;
   RxDouble companyLat = 0.0.obs;
   RxDouble companyLng = 0.0.obs;
+  StreamSubscription<QuerySnapshot>? _ordersSubscription; // 🌟 التحكم بالاستماع
 
   @override
   void onInit() {
@@ -15,16 +17,28 @@ class TraderOrdersController extends GetxController {
     listenToIncomingOrders();
   }
 
-  // حساب عدد طلبات التجهيز النشطة
+  @override
+  void onClose() {
+    _ordersSubscription?.cancel(); // 🌟 إيقاف الاستماع للحساب القديم فوراً عند حذفه
+    super.onClose();
+  }
+
   int get preparationOrdersCount => incomingOrders.where((doc) {
     var data = doc.data() as Map<String, dynamic>;
     String status = data['status'] ?? 'pending';
     return status == 'pending' || status == 'accepted';
   }).length;
 
-  void listenToIncomingOrders() async {
-    final prefs = await SharedPreferences.getInstance();
-    String? currentCompanyPhone = prefs.getString('shop_phone');
+ void listenToIncomingOrders({String? forcePhone}) async {
+    isLoading.value = true;
+    await _ordersSubscription?.cancel();
+    incomingOrders.clear();
+
+    String? currentCompanyPhone = forcePhone;
+    if (currentCompanyPhone == null || currentCompanyPhone.isEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      currentCompanyPhone = prefs.getString('shop_phone');
+    }
 
     if (currentCompanyPhone == null || currentCompanyPhone.isEmpty) {
       isLoading.value = false;
@@ -32,13 +46,13 @@ class TraderOrdersController extends GetxController {
     }
 
     String cleanCurrentPhone = currentCompanyPhone.replaceAll(RegExp(r'[^\d]'), '');
-    if(cleanCurrentPhone.startsWith('964')) cleanCurrentPhone = '0${cleanCurrentPhone.substring(3)}';
-    if(cleanCurrentPhone.startsWith('00964')) cleanCurrentPhone = '0${cleanCurrentPhone.substring(5)}';
+    if (cleanCurrentPhone.startsWith('964')) cleanCurrentPhone = '0${cleanCurrentPhone.substring(3)}';
+    if (cleanCurrentPhone.startsWith('00964')) cleanCurrentPhone = '0${cleanCurrentPhone.substring(5)}';
 
-    FirebaseFirestore.instance
-        .collection('market_orders') // 🌟 تم التحديث لاسم المجموعة الصحيح
-        .where('shopId', isEqualTo: cleanCurrentPhone) // 🌟 تم التحديث لاسم الحقل الصحيح
-        .orderBy('createdAt', descending: true)
+    // 🌟 إزالة orderBy من استعلام الفايربيس المباشر لمنع توقف الاستماع بسبب Firebase Index، وترتيبها برمجياً
+    _ordersSubscription = FirebaseFirestore.instance
+        .collection('market_orders')
+        .where('shopId', isEqualTo: cleanCurrentPhone)
         .snapshots()
         .listen((snapshot) {
       
@@ -57,31 +71,32 @@ class TraderOrdersController extends GetxController {
         }
       }
 
-      incomingOrders.assignAll(snapshot.docs);
+      // 🌟 ترتيب الطلبات من الأحدث للأقدم برمجياً وبأمان تام
+      var sortedDocs = snapshot.docs.toList();
+      sortedDocs.sort((a, b) {
+        var dataA = a.data() as Map<String, dynamic>;
+        var dataB = b.data() as Map<String, dynamic>;
+        Timestamp? tA = dataA['createdAt'] as Timestamp?;
+        Timestamp? tB = dataB['createdAt'] as Timestamp?;
+        if (tA == null && tB == null) return 0;
+        if (tA == null) return 1;
+        if (tB == null) return -1;
+        return tB.compareTo(tA);
+      });
+
+      incomingOrders.assignAll(sortedDocs);
       isLoading.value = false;
     }, onError: (error) {
       debugPrint("خطأ في جلب الطلبات: $error");
       isLoading.value = false;
     });
   }
-
-  // الموافقة على الطلب وخصم الكمية بدقة
   Future<void> acceptOrder(String orderId) async {
     try {
-      var orderDoc = incomingOrders.firstWhere((doc) => doc.id == orderId);
-      var orderData = orderDoc.data() as Map<String, dynamic>;
-      
-      // 🌟 جلب قائمة الأجهزة الموجودة داخل الطلب
-      List<dynamic> items = orderData['items'] ?? [];
-
-      // 1. تحديث حالة الطلب إلى موافق عليه
       await FirebaseFirestore.instance.collection('market_orders').doc(orderId).update({
         'status': 'accepted',
         'acceptedAt': FieldValue.serverTimestamp(),
       });
-
-      // 2. خصم الكميات الفعلية من المخزن لكل جهاز تم طلبه
-     
 
       Get.snackbar('نجاح', 'تمت الموافقة وجارٍ التجهيز وتم خصم العدد من المخزن', backgroundColor: Colors.green, colorText: Colors.white);
     } catch (e) {
@@ -90,7 +105,6 @@ class TraderOrdersController extends GetxController {
     }
   }
 
-  // رفض الطلب
   Future<void> rejectOrder(String orderId) async {
     try {
       await FirebaseFirestore.instance.collection('market_orders').doc(orderId).update({

@@ -1,4 +1,6 @@
+// في أعلى الملف (أضف الاستيرادين مع orders_controller):
 import 'controller/orders_controller.dart';
+import 'controller/trader_orders_controller.dart';
 import 'dart:convert';
 import 'package:get/get.dart';
 import 'views/banned_screen.dart'; // مسار ملف الحظر الذي أنشأناه
@@ -122,32 +124,69 @@ class _SplashScreenState extends State<SplashScreen> {
     });
   }
 
-  Future<void> _checkLoginStatus() async {
-    await Future.delayed(const Duration(seconds: 2));
+ Future<void> _checkLoginStatus() async {
+    await Future.delayed(const Duration(seconds: 1));
     final prefs = await SharedPreferences.getInstance();
     final String? shopPhone = prefs.getString('shop_phone');
 
-    if (shopPhone == null) {
+    if (shopPhone == null || shopPhone.isEmpty) {
       if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const MaintenanceFormScreen()));
-    } else {
-      try {
-        final snapshot = await FirebaseFirestore.instance.collection('shops').where('phone', isEqualTo: shopPhone).limit(1).get();
-        if (snapshot.docs.isNotEmpty) {
-          final data = snapshot.docs.first.data();
-          bool isApproved = data.containsKey('isApproved') ? data['isApproved'] : false;
-          if (mounted) {
-            if (isApproved) {
-              Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const OrdersScreen()));
-            } else {
-              Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => WaitingScreen(userPhone: shopPhone)));
-            }
+      return;
+    }
+
+    try {
+      // 🌟 1. ضمان تفعيل مصادقة الفايربيس قبل أي قراءة لكي لا يرفض السيرفر جلب الأقسام والطلبات
+      if (FirebaseAuth.instance.currentUser == null) {
+        await FirebaseAuth.instance.signInAnonymously();
+      }
+
+      // 🌟 2. توحيد صيغة الرقم لضمان التطابق 100%
+      String cleanPhone = shopPhone.replaceAll(RegExp(r'[^\d]'), '');
+      if (cleanPhone.startsWith('964')) cleanPhone = '0${cleanPhone.substring(3)}';
+      if (cleanPhone.startsWith('00964')) cleanPhone = '0${cleanPhone.substring(5)}';
+      await prefs.setString('shop_phone', cleanPhone);
+
+      final snapshot = await FirebaseFirestore.instance
+          .collection('shops')
+          .where('phone', isEqualTo: cleanPhone)
+          .limit(1)
+          .get();
+
+      if (snapshot.docs.isNotEmpty) {
+        final data = snapshot.docs.first.data();
+        bool isApproved = data.containsKey('isApproved') ? data['isApproved'] : false;
+
+        // 🌟 3. حفظ بيانات المحل في الكاش فوراً (مع استبعاد Timestamp لكي لا يفشل الحفظ)
+        Map<String, dynamic> cacheableMap = Map<String, dynamic>.from(data);
+        cacheableMap.removeWhere((key, value) => value is Timestamp);
+        await prefs.setString('cached_shop_data', jsonEncode(cacheableMap));
+
+        if (mounted) {
+          if (isApproved) {
+            // 🌟 4. تهيئة الكنترولرات بالبيانات الجاهزة قبل فتح OrdersScreen!
+            Get.delete<OrdersController>(force: true);
+            Get.delete<TraderOrdersController>(force: true);
+            
+            final ordersCtrl = Get.put(OrdersController(), permanent: true);
+            ordersCtrl.shopPhone = cleanPhone;
+            ordersCtrl.shopData.assignAll(data);
+            ordersCtrl.isLoading.value = false;
+
+            final traderCtrl = Get.put(TraderOrdersController(), permanent: true);
+            traderCtrl.listenToIncomingOrders(forcePhone: cleanPhone);
+
+            Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const OrdersScreen()));
+          } else {
+            Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => WaitingScreen(userPhone: cleanPhone)));
           }
-        } else {
-          if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const MaintenanceFormScreen()));
         }
-      } catch (e) {
+      } else {
         if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const MaintenanceFormScreen()));
       }
+    } catch (e) {
+      debugPrint("خطأ في SplashScreen: $e");
+      // في حال ضعف الإنترنت، نفتح الشاشة بالاعتماد على الكاش المحفوظ بدلاً من رميه لشاشة التسجيل
+      if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const OrdersScreen()));
     }
   }
 
@@ -746,8 +785,13 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 Future<void> _loginUser() async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('cached_shop_data'); // 🌟 مسح أي كاش سابق قبل الدخول بالحساب الجديد
     await prefs.setString('shop_phone', _cleanPhoneForLogin);
     
+    // 🌟 تنظيف الذاكرة بالكامل لضمان تحميل طلبات وتبويبات الحساب الجديد فقط
+    Get.delete<OrdersController>(force: true);
+    Get.delete<TraderOrdersController>(force: true);
+
     // 🌟 حفظ التوكن فوراً بعد نجاح تسجيل الدخول
     await NotificationService.saveDeviceToken();
 

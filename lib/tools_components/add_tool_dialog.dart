@@ -7,7 +7,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
 import '../../controller/orders_controller.dart';
-import '../../controller/delivery_controller.dart';
 
 // 🌟 كلاس تنسيق الأرقام (الفوارز) نضعه هنا مرة واحدة ليتم استخدامه في الإضافة والتعديل
 class ThousandsSeparatorInputFormatter extends TextInputFormatter {  
@@ -27,7 +26,7 @@ class ThousandsSeparatorInputFormatter extends TextInputFormatter {
   }
 }
 
-void showAddToolDialog(BuildContext context, String? category, OrdersController controller, DeliveryController deliveryCtrl) {
+void showAddToolDialog(BuildContext context, String? category, OrdersController controller) {
   final TextEditingController toolNameCtrl = TextEditingController();
   final TextEditingController functionCtrl = TextEditingController();
   final TextEditingController priceCtrl = TextEditingController();
@@ -43,6 +42,11 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
   bool isInstallment = false;
   final TextEditingController installmentPriceCtrl = TextEditingController();
   final TextEditingController monthlyInstallmentCtrl = TextEditingController();
+
+  // 🌟 متغيرات ميزة الترويج (تظهر للأجهزة فقط: الهواتف والكهربائيات) 🌟
+  bool isPromoted = false;
+  final TextEditingController promoRewardCtrl = TextEditingController(text: '1,000');
+  final bool canUsePromo = category != 'اكسسوارات';
 
   Widget buildToolField(String hint, TextEditingController ctrl, {TextInputType type = TextInputType.text, int maxLines = 1, List<TextInputFormatter>? formatters, int? maxLength}) {
     return Padding(
@@ -84,7 +88,7 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-               Padding(
+                  Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6.0),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -105,6 +109,66 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                       ],
                     ),
                   ),
+
+                  // 🌟 سويتش وحقل الترويج (للهواتف والكهربائيات) 🌟
+                  if (canUsePromo) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: isPromoted ? Colors.amber.shade50 : Colors.grey.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isPromoted ? Colors.amber.shade600 : Colors.grey.shade300,
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Expanded(
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.campaign_rounded, color: Colors.orange, size: 22),
+                                    SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        "هل تريد الترويج للجهاز؟",
+                                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Colors.black87),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    isPromoted ? "نعم" : "لا",
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange.shade800),
+                                  ),
+                                  Switch(
+                                    value: isPromoted,
+                                    activeColor: Colors.orange.shade800,
+                                    onChanged: (val) => setState(() => isPromoted = val),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          if (isPromoted)
+                            buildToolField(
+                              "مبلغ المكافأة (د.ع) *",
+                              promoRewardCtrl,
+                              type: TextInputType.number,
+                              formatters: [ThousandsSeparatorInputFormatter()],
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
 
                   GestureDetector(
@@ -122,7 +186,7 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                           : showImageOptions
                               ? Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceEvenly, 
-                                 children: [
+                                  children: [
                                     InkWell(
                                       onTap: () async { 
                                         final pickedFile = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 60, maxWidth: 800); 
@@ -173,16 +237,29 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                     onPressed: isPublishing ? null : () async {
-                      if (selectedImage == null || toolNameCtrl.text.trim().isEmpty || priceCtrl.text.trim().isEmpty || quantityCtrl.text.trim().isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("عذراً، يجب إرفاق الصورة وملء جميع الحقول الإجبارية!"), backgroundColor: Colors.red));
-                        return; 
+                      final int promoAmount = (canUsePromo && isPromoted)
+                          ? (int.tryParse(promoRewardCtrl.text.replaceAll(',', '').trim()) ?? 0)
+                          : 0;
+
+                      if (selectedImage == null ||
+                          toolNameCtrl.text.trim().isEmpty ||
+                          priceCtrl.text.trim().isEmpty ||
+                          quantityCtrl.text.trim().isEmpty ||
+                          (canUsePromo && isPromoted && promoAmount <= 0)) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text("عذراً، يجب إرفاق الصورة وملء جميع الحقول الإجبارية (ومبلغ الترويج إن فُعّل)!"),
+                            backgroundColor: Colors.red,
+                          ),
+                        );
+                        return;
                       } 
                       
                       String detailsText = detailsCtrl.text.trim();
                       List<String> blockedLocationWords = ['موقعي', 'شارع', 'محلي', 'عنوان', 'عنواني', 'مكاني', 'مكان', 'منطقتي', 'محافظة', 'قضاء', 'ناحية', 'بالقرب من'];
                       for (String word in blockedLocationWords) {
                         if (detailsText.contains(word)) {
-                          Get.snackbar('تنبيه أمني', 'عذراً، الكلمة "$word" محظورة  يرجى حذفها.', backgroundColor: Colors.red.withOpacity(0.9), colorText: Colors.white, snackPosition: SnackPosition.TOP, margin: const EdgeInsets.all(10), icon: const Icon(Icons.block, color: Colors.white));
+                          Get.snackbar('تنبيه أمني', 'عذراً، الكلمة "$word" محظورة يرجى حذفها.', backgroundColor: Colors.red.withOpacity(0.9), colorText: Colors.white, snackPosition: SnackPosition.TOP, margin: const EdgeInsets.all(10), icon: const Icon(Icons.block, color: Colors.white));
                           return; 
                         }
                       }
@@ -218,7 +295,6 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                         String shopGov = controller.shopData['governorate'] ?? 'النجف';
                         int quantityAsInt = int.tryParse(quantityCtrl.text.replaceAll(',', '').trim()) ?? 0;
                         
-                        // 🌟 التوجيه الصارم إلى مجموعة "الأجهزة " أو "كهربائيات" لضمان ظهورها للزبون
                         String targetCategoryName = currentMerchantType.contains('كهربائيات') ? 'كهربائيات' : 'الأجهزة ';                  
 
                         Map<String, dynamic> unifiedData = {
@@ -242,14 +318,16 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                           'quality': qualityCtrl.text.trim(),
                           'function': functionCtrl.text.trim(),
                           'details': detailsCtrl.text.trim(),
-                          'deliveryStatus': controller.isDeliveryAvailable.value,
-                          'deliveryPrices': deliveryCtrl.regionPrices,
                           'imagePath': imageUrl, 
                           'shopName': shopName,
                           'shopLogo': shopLogo, 
                           'phoneNumber': phoneNumber,
                           'createdAt': FieldValue.serverTimestamp(),
                           'publishedAt': FieldValue.serverTimestamp(),
+                          // 🌟 بيانات الترويج والمشاركين 🌟
+                          'isPromoted': canUsePromo && isPromoted && promoAmount > 0,
+                          'promoReward': (canUsePromo && isPromoted) ? promoAmount : 0,
+                          'sharedByUsers': <String>[],
                         };
 
                         await FirebaseFirestore.instance.collection('tools_inventory').doc(uniqueToolId).set(unifiedData).timeout(const Duration(seconds: 30));
@@ -264,8 +342,11 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                           'quality': qualityCtrl.text.trim(),
                           'imagePath': imageUrl,
                           'isAccessory': category == 'اكسسوارات', 
+                          'isPromoted': canUsePromo && isPromoted && promoAmount > 0,
+                          'promoReward': (canUsePromo && isPromoted) ? promoAmount : 0,
+                          'sharedByUsers': <String>[],
                           'createdAt': FieldValue.serverTimestamp(),
-                        }).timeout(const Duration(seconds: 30));   
+                        }).timeout(const Duration(seconds: 30));
 
                         if (context.mounted) {
                           Navigator.pop(ctx); 

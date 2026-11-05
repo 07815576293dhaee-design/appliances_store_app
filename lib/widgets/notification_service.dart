@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../views/orders_screen.dart'; // تأكد من مسار الشاشة لديك
 import '../controller/orders_controller.dart'; 
-import '../controller/delivery_controller.dart'; // 🌟 إضافة
 import '../controller/trader_orders_controller.dart'; // 🌟 إضافة
 
 // 🌟 دالة الخلفية يجب أن تبقى خارج الكلاس لتعمل والتطبيق مغلق
