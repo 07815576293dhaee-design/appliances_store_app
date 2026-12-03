@@ -568,17 +568,39 @@ exports.deductInventoryOnOrderPrepared = functions.firestore
                         const offerDoc = await offerRef.get();
                         
                         if (offerDoc.exists) {
-                            const currentQty = parseInt(offerDoc.data().quantity) || 0;
+                            const offerData = offerDoc.data();
+                            const currentQty = parseInt(offerData.quantity) || 0;
                             // 🌟 حماية صارمة: لا ينزل الرقم تحت الصفر (-1) أبداً
                             const newQty = Math.max(0, currentQty - qtyBought);
 
-                            batch.update(offerRef, { quantity: newQty });
-                            batch.update(invRef, { quantity: newQty });
+                            // 🌟 جلب المنشور الحالي + أي منشور توأم له (نقدي/أقساط) لنفس الجهاز في نفس المحل
+                            const targetIdsToSync = new Set([targetDocId]);
+                            const offerToolName = (offerData.toolName || offerData.partName || '').toString().trim();
+
+                            if (offerData.syncGroupId) {
+                                const linkedSnap = await db.collection('market_offers')
+                                    .where('phoneNumber', '==', shopPhone)
+                                    .where('syncGroupId', '==', offerData.syncGroupId)
+                                    .get();
+                                linkedSnap.forEach(d => targetIdsToSync.add(d.id));
+                            } else if (offerToolName) {
+                                const linkedSnap = await db.collection('market_offers')
+                                    .where('phoneNumber', '==', shopPhone)
+                                    .where('toolName', '==', offerToolName)
+                                    .get();
+                                linkedSnap.forEach(d => targetIdsToSync.add(d.id));
+                            }
+
+                            for (const syncId of targetIdsToSync) {
+                                batch.set(db.collection('market_offers').doc(syncId), { quantity: newQty }, { merge: true });
+                                batch.set(db.collection('tools_inventory').doc(syncId), { quantity: newQty }, { merge: true });
+                                if (newQty <= 0) {
+                                    batch.delete(db.collection('spare_parts_new').doc(syncId));
+                                }
+                            }
 
                             if (newQty <= 0) {
-                                batch.delete(db.collection('spare_parts_new').doc(targetDocId));
-                                
-                                const isAccessoryItem = offerDoc.data().isAccessory === true;
+                                const isAccessoryItem = offerData.isAccessory === true;
 
                                 batch.set(db.collection('company_notifications').doc(), {
                                     title: '⚠️ نفاد كمية قطعة',

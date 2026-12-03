@@ -300,7 +300,8 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
 
                         Map<String, dynamic> updatedData = {
                           'partName': toolNameCtrl.text.trim(),
-                          'toolName': toolNameCtrl.text.trim(), 
+                          'toolName': toolNameCtrl.text.trim(),
+                          'searchKeywords': generateSearchKeywords(toolNameCtrl.text.trim()),
                           'price': priceCtrl.text.replaceAll(',', '').trim(),
                           'quantity': quantityAsInt,
                           'quality': qualityCtrl.text.trim(),
@@ -319,6 +320,49 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
 
                         await FirebaseFirestore.instance.collection('market_offers').doc(docId).set(updatedData, SetOptions(merge: true));
                         await FirebaseFirestore.instance.collection('tools_inventory').doc(docId).set(updatedData, SetOptions(merge: true));
+
+                        // 🌟 مزامنة الكمية مع المنشور التوأم (النقدي/الأقساط) لنفس الجهاز في نفس المحل 🌟
+                        try {
+                          final String myShopPhone = (tool['phoneNumber'] ?? controller.shopPhone).toString().trim();
+                          final String syncGroupId = (tool['syncGroupId'] ?? '').toString().trim();
+                          final String currentName = toolNameCtrl.text.trim();
+
+                          QuerySnapshot siblingSnap;
+                          if (syncGroupId.isNotEmpty) {
+                            siblingSnap = await FirebaseFirestore.instance
+                                .collection('market_offers')
+                                .where('phoneNumber', isEqualTo: myShopPhone)
+                                .where('syncGroupId', isEqualTo: syncGroupId)
+                                .get();
+                          } else {
+                            siblingSnap = await FirebaseFirestore.instance
+                                .collection('market_offers')
+                                .where('phoneNumber', isEqualTo: myShopPhone)
+                                .where('toolName', isEqualTo: currentName)
+                                .get();
+                          }
+
+                          for (var sDoc in siblingSnap.docs) {
+                            if (sDoc.id == docId) continue;
+                            await FirebaseFirestore.instance.collection('market_offers').doc(sDoc.id).set({'quantity': quantityAsInt}, SetOptions(merge: true));
+                            await FirebaseFirestore.instance.collection('tools_inventory').doc(sDoc.id).set({'quantity': quantityAsInt}, SetOptions(merge: true));
+                            if (quantityAsInt <= 0) {
+                              await FirebaseFirestore.instance.collection('spare_parts_new').doc(sDoc.id).delete();
+                            } else {
+                              final sData = sDoc.data() as Map<String, dynamic>;
+                              await FirebaseFirestore.instance.collection('spare_parts_new').doc(sDoc.id).set({
+                                'model_name': sData['phoneName'] ?? targetCategoryName,
+                                'part_type': sData['toolName'] ?? currentName,
+                                'price': int.tryParse((sData['price'] ?? '0').toString().replaceAll(',', '')) ?? 0,
+                                'governorate': sData['governorate'] ?? (controller.shopData['governorate'] ?? 'النجف'),
+                                'supplier': sData['shopName'] ?? '',
+                                'imagePath': sData['imagePath'] ?? finalImageUrl,
+                                'isAccessory': sData['isAccessory'] == true,
+                                'isInstallment': sData['isInstallment'] == true,
+                              }, SetOptions(merge: true));
+                            }
+                          }
+                        } catch (_) {}
                         
                         if (quantityAsInt <= 0) {
                           await FirebaseFirestore.instance.collection('spare_parts_new').doc(docId).delete();

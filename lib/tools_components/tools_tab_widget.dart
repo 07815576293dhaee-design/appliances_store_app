@@ -111,8 +111,6 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
   @override
   Widget build(BuildContext context) {
     final String myPhone = controller.shopPhone;
-    String merchantType = controller.shopData['merchantType'] ?? 'جملة هواتف';
-    String targetCategoryName = merchantType.contains('كهربائيات') ? 'كهربائيات' : 'الأجهزة ';    
     bool isAccessoryTab = widget.category == 'اكسسوارات';
 
     return Stack( 
@@ -122,7 +120,6 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
           child: StreamBuilder<QuerySnapshot>(
             stream: FirebaseFirestore.instance.collection('market_offers')
                 .where('phoneNumber', isEqualTo: myPhone)
-                .where('phoneName', isEqualTo: targetCategoryName)
                 .snapshots(),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {

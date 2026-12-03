@@ -232,7 +232,6 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
   bool _showSuccessOverlay = false; 
   double? _latitude;
   double? _longitude;
-String _selectedMerchantType = 'هواتف'; // تحديد القيمة الافتراضية للنوع // تحديد القيمة الافتراضية للنوع
  void _showLocationOptions() async {
     final LatLng? pickedLocation = await Navigator.push(
       context,
@@ -390,7 +389,6 @@ Future<void> _submitData() async {
         "longitude": _longitude, 
         "isApproved": false, 
         "status": "pending",
-        "merchantType": _selectedMerchantType,
         "createdAt": FieldValue.serverTimestamp(),
       }).timeout(const Duration(seconds: 15));
       
@@ -465,35 +463,7 @@ Future<void> _submitData() async {
                         _buildTextField(controller: _nameController, label: "اسم مالك الشركة الكامل", icon: Icons.person),
                         _buildTextField(controller: _phoneController, label: "رقم هاتف مالك الشركة", icon: Icons.phone, keyboardType: TextInputType.phone, isPhone: true),
                         _buildTextField(controller: _faultController, label: "اسم الشركة", icon: Icons.store),
-                     Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: DropdownButtonFormField<String>(
-                            value: _selectedMerchantType,
-                            decoration: InputDecoration(
-                              labelText: "نوع التجارة",
-                              prefixIcon: const Icon(Icons.category, color: Color(0xFF0083B0)),
-                              filled: true,
-                              fillColor: Colors.white,
-                              contentPadding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-                              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(15), borderSide: const BorderSide(color: Colors.black12, width: 1)),
-                              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(15), borderSide: const BorderSide(color: Color(0xFF0083B0), width: 1.5)),
-                            ),
-                           items: [
-                              'هواتف', 
-                              'كهربائيات'
-                            ].map((String type) {
-                              return DropdownMenuItem<String>(
-                                value: type,
-                                child: Text(type, style: const TextStyle(fontWeight: FontWeight.bold)),
-                              );
-                            }).toList(),
-                            onChanged: (value) {
-                              setState(() {
-                                _selectedMerchantType = value!;
-                              });
-                            },
-                          ),
-                        ),
+                    
                         Container(
                           margin: const EdgeInsets.symmetric(vertical: 8),
                           decoration: BoxDecoration(color: Colors.indigo.shade50, borderRadius: BorderRadius.circular(15), border: Border.all(color: Colors.indigo.shade200)),
