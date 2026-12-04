@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
 import '../../controller/orders_controller.dart';
+import 'ai_phone_catalog_specs.dart';
 
 // 🌟 كلاس تنسيق الأرقام (الفوارز) نضعه هنا مرة واحدة ليتم استخدامه في الإضافة والتعديل
 class ThousandsSeparatorInputFormatter extends TextInputFormatter {  
@@ -50,6 +51,78 @@ List<String> generateSearchKeywords(String text) {
   }
   return keywords.toList();
 }
+
+Map<String, dynamic> offerSearchFields({
+  required String name,
+  required String brand,
+  required String model,
+  required String capacity,
+  String details = '',
+  String? ram,
+  String? internalStorage,
+}) {
+  final attributes = {
+    'brand': brand.trim(),
+    'model': model.trim(),
+    // Keep phone storage readable by existing catalog consumers.
+    'capacity': (internalStorage ?? capacity).trim(),
+    if (ram != null) 'ram': ram.trim(),
+    if (internalStorage != null) 'internalStorage': internalStorage.trim(),
+  };
+  final terms = attributes.values.toSet().join(' ').replaceAllMapped(
+    RegExp(r'[٠-٩۰-۹]'),
+    (match) {
+      final digit = match[0]!.codeUnitAt(0);
+      return (digit - (digit >= 0x6f0 ? 0x6f0 : 0x660)).toString();
+    },
+  );
+  final keywords = {
+    ...generateSearchKeywords(name),
+    ...generateSearchKeywords(terms),
+    ...generateSearchKeywords(terms.replaceAll(
+      RegExp(r'[^\p{L}0-9]+', unicode: true),
+      ' ',
+    )),
+    if (internalStorage != null)
+      ...AiPhoneCatalogSpecs.fromOffer({
+        ...attributes,
+        'toolName': name,
+        'details': details,
+      }).indexedKeys,
+  };
+  return {...attributes, 'searchKeywords': keywords.toList()};
+}
+
+Widget offerSearchInput({
+  required String label,
+  required String example,
+  required ValueChanged<String> onChanged,
+  String initialValue = '',
+}) {
+  return Padding(
+    key: ValueKey(label),
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: TextFormField(
+      initialValue: initialValue,
+      onChanged: onChanged,
+      textAlign: TextAlign.right,
+      textInputAction: TextInputAction.next,
+      maxLength: 60,
+      decoration: InputDecoration(
+        labelText: '$label (اختياري)',
+        hintText: 'مثال: $example',
+        counterText: '',
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: const BorderSide(color: Color(0xFF0083B0), width: 2),
+        ),
+      ),
+    ),
+  );
+}
+
 void showAddToolDialog(BuildContext context, String? category, OrdersController controller) {
   final TextEditingController toolNameCtrl = TextEditingController();
   final TextEditingController functionCtrl = TextEditingController();
@@ -57,13 +130,22 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
   final TextEditingController quantityCtrl = TextEditingController(); 
   final TextEditingController qualityCtrl = TextEditingController();
   final TextEditingController detailsCtrl = TextEditingController();
+  String brand = '';
+  String model = '';
+  String capacity = '';
+  String ram = '';
+  String internalStorage = '';
 
   File? selectedImage;
   bool showImageOptions = false;
   bool isPublishing = false;
   
   // 🌟 0 = هاتف، 1 = جهاز كهربائي، 2 = اكسسوار 🌟
-  int selectedTypeIndex = category == 'اكسسوارات' ? 2 : 0;
+  int selectedTypeIndex = switch (category) {
+    'كهربائيات' => 1,
+    'اكسسوارات' => 2,
+    _ => 0,
+  };
   bool isInstallment = false;
   final TextEditingController installmentPriceCtrl = TextEditingController();
   final TextEditingController monthlyInstallmentCtrl = TextEditingController();
@@ -102,6 +184,7 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
     barrierDismissible: false,
     builder: (ctx) => StatefulBuilder(
       builder: (context, setState) {
+        final bool isPhoneSelected = selectedTypeIndex == 0;
         final bool isAccessorySelected = selectedTypeIndex == 2;
         final bool isApplianceSelected = selectedTypeIndex == 1;
         final bool canUsePromo = !isAccessorySelected;
@@ -281,6 +364,36 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                             : "اسم الجهاز * (مثال: Samsung A55 256GB)"),
                     toolNameCtrl,
                   ),
+                  offerSearchInput(
+                    label: 'الماركة',
+                    example: isAccessorySelected ? 'Anker' : (isApplianceSelected ? 'كري' : 'Samsung'),
+                    onChanged: (value) => brand = value,
+                  ),
+                  offerSearchInput(
+                    label: 'رقم الموديل الكامل',
+                    example: isAccessorySelected ? 'A2013' : (isApplianceSelected ? 'GWH18AGD-K6DNA1A' : 'SM-A556E'),
+                    onChanged: (value) => model = value,
+                  ),
+                  if (isPhoneSelected) ...[
+                    offerSearchInput(
+                      label: 'الذاكرة العشوائية (RAM)',
+                      example: '8 GB',
+                      initialValue: ram,
+                      onChanged: (value) => ram = value,
+                    ),
+                    offerSearchInput(
+                      label: 'الذاكرة الداخلية',
+                      example: '256 GB',
+                      initialValue: internalStorage,
+                      onChanged: (value) => internalStorage = value,
+                    ),
+                  ] else
+                    offerSearchInput(
+                      label: 'السعة أو المقاس',
+                      example: isApplianceSelected ? 'طن ونص أو 7 كيلو' : '67 W',
+                      initialValue: capacity,
+                      onChanged: (value) => capacity = value,
+                    ),
                   buildToolField("سعر النقد *", priceCtrl, type: TextInputType.number, formatters: [ThousandsSeparatorInputFormatter()]),
                   buildToolField("عدد القطع المتوفر *", quantityCtrl, type: TextInputType.number, formatters: [ThousandsSeparatorInputFormatter()]),
                   
@@ -426,7 +539,21 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                         int quantityAsInt = int.tryParse(quantityCtrl.text.replaceAll(',', '').trim()) ?? 0;
                         String targetCategoryName = isApplianceSelected ? 'كهربائيات' : 'الأجهزة ';
 
-                        Future<void> publishSingleListing({required String docId, required bool asInstallment}) async {
+                        final name = toolNameCtrl.text.trim();
+                        final searchFields = offerSearchFields(
+                          name: name,
+                          brand: brand,
+                          model: model,
+                          capacity: capacity,
+                          details: detailsCtrl.text.trim(),
+                          ram: isPhoneSelected ? ram : null,
+                          internalStorage: isPhoneSelected ? internalStorage : null,
+                        );
+
+                        final firestore = FirebaseFirestore.instance;
+                        final batch = firestore.batch();
+
+                        void stageListing({required String docId, required bool asInstallment}) {
                           final int months = (asInstallment && (double.tryParse(monthlyInstallmentCtrl.text.replaceAll(',', '').trim()) ?? 0) > 0)
                               ? ((double.tryParse(installmentPriceCtrl.text.replaceAll(',', '').trim()) ?? 0) /
                                       (double.tryParse(monthlyInstallmentCtrl.text.replaceAll(',', '').trim()) ?? 0))
@@ -441,9 +568,9 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                             if (syncGroupId.isNotEmpty) 'syncGroupId': syncGroupId,
                             'phoneName': targetCategoryName,
                             'company': targetCategoryName,
-                            'partName': toolNameCtrl.text.trim(),
-                            'toolName': toolNameCtrl.text.trim(),
-                            'searchKeywords': generateSearchKeywords(toolNameCtrl.text.trim()),
+                            'partName': name,
+                            'toolName': name,
+                            ...searchFields,
                             'price': priceCtrl.text.replaceAll(',', '').trim(),
                             'quantity': quantityAsInt,
                             'isAccessory': isAccessorySelected,
@@ -466,11 +593,11 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                             'sharedByUsers': <String>[],
                           };
 
-                          await FirebaseFirestore.instance.collection('tools_inventory').doc(docId).set(unifiedData).timeout(const Duration(seconds: 30));
-                          await FirebaseFirestore.instance.collection('market_offers').doc(docId).set(unifiedData).timeout(const Duration(seconds: 30));
-                          await FirebaseFirestore.instance.collection('spare_parts_new').doc(docId).set({
+                          batch.set(firestore.collection('tools_inventory').doc(docId), unifiedData);
+                          batch.set(firestore.collection('market_offers').doc(docId), unifiedData);
+                          batch.set(firestore.collection('spare_parts_new').doc(docId), {
                             'model_name': targetCategoryName,
-                            'part_type': toolNameCtrl.text.trim(),
+                            'part_type': name,
                             'price': int.tryParse(priceCtrl.text.replaceAll(',', '').trim()) ?? 0,
                             'governorate': shopGov,
                             'supplier': shopName,
@@ -482,17 +609,16 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                             'promoReward': (canUsePromo && isPromoted) ? promoAmount : 0,
                             'sharedByUsers': <String>[],
                             'createdAt': FieldValue.serverTimestamp(),
-                          }).timeout(const Duration(seconds: 30));
+                          });
                         }
 
                         if (publishMode == 'both') {
-                          await publishSingleListing(docId: '${baseId}_cash', asInstallment: false);
-                          await publishSingleListing(docId: '${baseId}_inst', asInstallment: true);
-                        } else if (publishMode == 'installment_only') {
-                          await publishSingleListing(docId: baseId, asInstallment: true);
+                          stageListing(docId: '${baseId}_cash', asInstallment: false);
+                          stageListing(docId: '${baseId}_inst', asInstallment: true);
                         } else {
-                          await publishSingleListing(docId: baseId, asInstallment: false);
+                          stageListing(docId: baseId, asInstallment: publishMode == 'installment_only');
                         }
+                        await batch.commit().timeout(const Duration(seconds: 30));
 
                         if (context.mounted) {
                           Navigator.pop(ctx);

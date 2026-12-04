@@ -33,6 +33,16 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
   final TextEditingController quantityCtrl = TextEditingController(text: formatInitialNumber(tool['quantity']));
   final TextEditingController qualityCtrl = TextEditingController(text: tool['quality']);
   final TextEditingController detailsCtrl = TextEditingController(text: tool['details']);
+  String brand = (tool['brand'] ?? '').toString();
+  String model = (tool['model'] ?? '').toString();
+  String capacity = (tool['capacity'] ?? '').toString();
+  String ram = (tool['ram'] ?? '').toString();
+  final initialInternalStorage = (tool['internalStorage'] ?? tool['capacity'] ?? '').toString();
+  String internalStorage = initialInternalStorage;
+  final isAccessory = tool['isAccessory'] == true || category == 'اكسسوارات';
+  final isAppliance = tool['phoneName']?.toString().trim() == 'كهربائيات' ||
+      category?.trim() == 'كهربائيات';
+  final isPhone = !isAccessory && !isAppliance;
 
   File? newSelectedImage;
   bool isPublishing = false;
@@ -117,7 +127,39 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                   ),
                   const SizedBox(height: 15),
 
-                  buildEditField(category == 'اكسسوارات' ? "اسم الاكسسوار *" : "اسم الجهاز *", toolNameCtrl),                    
+                  buildEditField(category == 'اكسسوارات' ? "اسم الاكسسوار *" : "اسم الجهاز *", toolNameCtrl),
+                  offerSearchInput(
+                    label: 'الماركة',
+                    example: isAccessory ? 'Anker' : (isAppliance ? 'كري' : 'Samsung'),
+                    initialValue: brand,
+                    onChanged: (value) => brand = value,
+                  ),
+                  offerSearchInput(
+                    label: 'رقم الموديل الكامل',
+                    example: isAccessory ? 'A2013' : (isAppliance ? 'GWH18AGD-K6DNA1A' : 'SM-A556E'),
+                    initialValue: model,
+                    onChanged: (value) => model = value,
+                  ),
+                  if (isPhone) ...[
+                    offerSearchInput(
+                      label: 'الذاكرة العشوائية (RAM)',
+                      example: '8 GB',
+                      initialValue: ram,
+                      onChanged: (value) => ram = value,
+                    ),
+                    offerSearchInput(
+                      label: 'الذاكرة الداخلية',
+                      example: '256 GB',
+                      initialValue: internalStorage,
+                      onChanged: (value) => internalStorage = value,
+                    ),
+                  ] else
+                    offerSearchInput(
+                      label: 'السعة أو المقاس',
+                      example: isAppliance ? 'طن ونص أو 7 كيلو' : '67 W',
+                      initialValue: capacity,
+                      onChanged: (value) => capacity = value,
+                    ),
                   buildEditField("سعر النقد *", priceCtrl, type: TextInputType.number, formatters: [ThousandsSeparatorInputFormatter()]),
                   buildEditField("العدد المتوفر *", quantityCtrl, type: TextInputType.number),
                   
@@ -298,10 +340,20 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                             ? (int.tryParse(promoRewardCtrl.text.replaceAll(',', '').trim()) ?? 0)
                             : 0;
 
-                        Map<String, dynamic> updatedData = {
-                          'partName': toolNameCtrl.text.trim(),
-                          'toolName': toolNameCtrl.text.trim(),
-                          'searchKeywords': generateSearchKeywords(toolNameCtrl.text.trim()),
+                        final currentName = toolNameCtrl.text.trim();
+                        final searchFields = offerSearchFields(
+                          name: currentName,
+                          brand: brand,
+                          model: model,
+                          capacity: capacity,
+                          details: detailsText,
+                          ram: isPhone ? ram : null,
+                          internalStorage: isPhone ? internalStorage : null,
+                        );
+                        final updatedData = <String, dynamic>{
+                          'partName': currentName,
+                          'toolName': currentName,
+                          ...searchFields,
                           'price': priceCtrl.text.replaceAll(',', '').trim(),
                           'quantity': quantityAsInt,
                           'quality': qualityCtrl.text.trim(),
@@ -318,29 +370,63 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                         
                         if (newSelectedImage != null) updatedData['imagePath'] = finalImageUrl;
 
-                        await FirebaseFirestore.instance.collection('market_offers').doc(docId).set(updatedData, SetOptions(merge: true));
-                        await FirebaseFirestore.instance.collection('tools_inventory').doc(docId).set(updatedData, SetOptions(merge: true));
+                        final firestore = FirebaseFirestore.instance;
+                        final market = firestore.collection('market_offers');
+                        final inventory = firestore.collection('tools_inventory');
+                        final myShopPhone = (tool['phoneNumber'] ?? controller.shopPhone).toString().trim();
+                        final syncGroupId = (tool['syncGroupId'] ?? '').toString().trim();
+                        final linkedQuery = market
+                            .where('phoneNumber', isEqualTo: myShopPhone)
+                            .where('syncGroupId', isEqualTo: syncGroupId);
+                        final previousAttributes = {
+                          'brand': tool['brand'],
+                          'model': tool['model'],
+                          if (isPhone) ...{
+                            'ram': tool['ram'],
+                            'internalStorage': initialInternalStorage,
+                          } else
+                            'capacity': tool['capacity'],
+                        };
+                        final changedAttributes = <String, dynamic>{
+                          for (final key in previousAttributes.keys)
+                            if (searchFields[key] != (previousAttributes[key] ?? '').toString().trim())
+                              key: searchFields[key],
+                        };
+                        final linkedOffers = syncGroupId.isNotEmpty && changedAttributes.isNotEmpty
+                            ? await linkedQuery.get()
+                            : null;
+
+                        final batch = firestore.batch();
+                        final merge = SetOptions(merge: true);
+                        batch.set(market.doc(docId), updatedData, merge);
+                        batch.set(inventory.doc(docId), updatedData, merge);
+                        for (final sibling in linkedOffers?.docs ?? []) {
+                          if (sibling.id == docId) continue;
+                          final data = {...sibling.data(), ...changedAttributes};
+                          final siblingSearchFields = offerSearchFields(
+                            name: (data['toolName'] ?? data['partName'] ?? currentName).toString(),
+                            brand: (data['brand'] ?? '').toString(),
+                            model: (data['model'] ?? '').toString(),
+                            capacity: (data['capacity'] ?? '').toString(),
+                            details: (data['details'] ?? '').toString(),
+                            ram: isPhone ? (data['ram'] ?? '').toString() : null,
+                            internalStorage: isPhone
+                                ? (data['internalStorage'] ?? data['capacity'] ?? '').toString()
+                                : null,
+                          );
+                          batch.set(sibling.reference, siblingSearchFields, merge);
+                          batch.set(inventory.doc(sibling.id), siblingSearchFields, merge);
+                        }
+                        await batch.commit();
 
                         // 🌟 مزامنة الكمية مع المنشور التوأم (النقدي/الأقساط) لنفس الجهاز في نفس المحل 🌟
                         try {
-                          final String myShopPhone = (tool['phoneNumber'] ?? controller.shopPhone).toString().trim();
-                          final String syncGroupId = (tool['syncGroupId'] ?? '').toString().trim();
-                          final String currentName = toolNameCtrl.text.trim();
-
-                          QuerySnapshot siblingSnap;
-                          if (syncGroupId.isNotEmpty) {
-                            siblingSnap = await FirebaseFirestore.instance
-                                .collection('market_offers')
-                                .where('phoneNumber', isEqualTo: myShopPhone)
-                                .where('syncGroupId', isEqualTo: syncGroupId)
-                                .get();
-                          } else {
-                            siblingSnap = await FirebaseFirestore.instance
-                                .collection('market_offers')
+                          final siblingSnap = syncGroupId.isNotEmpty
+                            ? (linkedOffers ?? await linkedQuery.get())
+                            : await market
                                 .where('phoneNumber', isEqualTo: myShopPhone)
                                 .where('toolName', isEqualTo: currentName)
                                 .get();
-                          }
 
                           for (var sDoc in siblingSnap.docs) {
                             if (sDoc.id == docId) continue;
@@ -349,7 +435,7 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                             if (quantityAsInt <= 0) {
                               await FirebaseFirestore.instance.collection('spare_parts_new').doc(sDoc.id).delete();
                             } else {
-                              final sData = sDoc.data() as Map<String, dynamic>;
+                              final sData = sDoc.data();
                               await FirebaseFirestore.instance.collection('spare_parts_new').doc(sDoc.id).set({
                                 'model_name': sData['phoneName'] ?? targetCategoryName,
                                 'part_type': sData['toolName'] ?? currentName,
