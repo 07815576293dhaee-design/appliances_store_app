@@ -1,3 +1,5 @@
+import '../controller/trader_orders_controller.dart';
+import 'retail_shop_session.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -7,16 +9,10 @@ import 'dart:async';
 
 class InstallmentScheduleScreen extends StatefulWidget {
   final String orderId;
-  final String shopPhone;
-  final String? fetchedCustomerPhone; 
-  final QuerySnapshot? initialOrdersData; // 🌟 إضافة جديدة لاستقبال بيانات القطع جاهزة
 
   const InstallmentScheduleScreen({
     super.key,
     required this.orderId,
-    required this.shopPhone,
-    this.fetchedCustomerPhone,
-    this.initialOrdersData, // 🌟 تمت الإضافة
   });
 
   @override
@@ -24,71 +20,41 @@ class InstallmentScheduleScreen extends StatefulWidget {
 }
 
 class _InstallmentScheduleScreenState extends State<InstallmentScheduleScreen> {
-  late Stream<QuerySnapshot> _ordersStream;
-  String? _customerPhone;
-  bool _isLoadingPhone = true;
-
+  final _trader = Get.find<TraderOrdersController>();
   final PageController _pageController = PageController();
   int _currentPage = 0;
 
- String? _currentShopPhone; 
+  String? _streamOwner;
+  Stream<List<DocumentSnapshot<Map<String, dynamic>>>>? _ordersStream;
 
-  @override
-  void initState() {
-    super.initState();
-    if (widget.fetchedCustomerPhone != null) {
-      _customerPhone = widget.fetchedCustomerPhone;
-      
-      if (widget.initialOrdersData != null && widget.initialOrdersData!.docs.isNotEmpty) {
-        var data = widget.initialOrdersData!.docs.first.data() as Map<String, dynamic>;
-        // 🌟 التعديل هنا: قراءة الحقل باسمه الحقيقي في قاعدة البيانات shopId 🌟
-        _currentShopPhone = data['shopId']; 
-      }
-
-      if (_customerPhone != null && _customerPhone!.isNotEmpty && _currentShopPhone != null) {
-        _ordersStream = FirebaseFirestore.instance.collection('market_orders')
-            .where('customerPhone', isEqualTo: _customerPhone)
-            .where('shopId', isEqualTo: _currentShopPhone) // 🌟 البحث باستخدام shopId 🌟
-            .snapshots();
-        _isLoadingPhone = false; 
-      } else {
-        _initStream();
-      }
+  Stream<List<DocumentSnapshot<Map<String, dynamic>>>> _watchOrders(RetailShopSession merchant) async* {
+    final order = FirebaseFirestore.instance.collection('market_orders').doc(widget.orderId);
+    final currentOrder = await order.get(const GetOptions(source: Source.server));
+    final data = currentOrder.data();
+    if (data == null) {
+      yield const [];
+      return;
+    }
+    final customerPhone = data['customerPhone'];
+    final assignedShop = data['shopId'];
+    if (customerPhone is String && customerPhone.isNotEmpty &&
+        assignedShop is String && assignedShop.isNotEmpty) {
+      yield* marketOrdersForShop(merchant)
+          .where('customerPhone', isEqualTo: customerPhone)
+          .snapshots()
+          .map((snapshot) => snapshot.docs);
     } else {
-      _initStream();
+      yield* order.snapshots().map((snapshot) => snapshot.exists ? [snapshot] : []);
     }
   }
 
-  Future<void> _initStream() async {
-    try {
-      var doc = await FirebaseFirestore.instance.collection('market_orders').doc(widget.orderId).get();
-      if (doc.exists) {
-        var data = doc.data() as Map<String, dynamic>;
-        _customerPhone = data['customerPhone']; 
-        // 🌟 التعديل هنا: قراءة الحقل باسمه الحقيقي shopId 🌟
-        _currentShopPhone = data['shopId']; 
-      }
-      
-      if (_customerPhone != null && _customerPhone!.isNotEmpty && _currentShopPhone != null) {
-        _ordersStream = FirebaseFirestore.instance.collection('market_orders')
-            .where('customerPhone', isEqualTo: _customerPhone)
-            .where('shopId', isEqualTo: _currentShopPhone) // 🌟 البحث باستخدام shopId 🌟
-            .snapshots();
-      } else {
-        _ordersStream = FirebaseFirestore.instance.collection('market_orders')
-            .where(FieldPath.documentId, isEqualTo: widget.orderId)
-            .snapshots();
-      }
-    } catch (e) {
-      _ordersStream = FirebaseFirestore.instance.collection('market_orders')
-          .where(FieldPath.documentId, isEqualTo: widget.orderId)
-          .snapshots();
-    }
-    
-    if (mounted) {
-      setState(() {
-        _isLoadingPhone = false;
-      });
+  @override
+  void didUpdateWidget(covariant InstallmentScheduleScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.orderId != widget.orderId) {
+      _streamOwner = null;
+      _ordersStream = null;
+      _currentPage = 0;
     }
   }
 
@@ -112,8 +78,30 @@ class _InstallmentScheduleScreenState extends State<InstallmentScheduleScreen> {
     } catch (e) {}
   }
 
- @override
+  @override
   Widget build(BuildContext context) {
+    return Material(
+      child: Obx(() {
+        if (_trader.isCheckingSession.value) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final merchant = _trader.isVerified.value ? _trader.shopSession : null;
+        if (merchant == null) {
+          _ordersStream = null;
+          _streamOwner = null;
+          return const Center(child: Text('سجّل الدخول إلى حساب المحل لعرض جدول الأقساط.'));
+        }
+        if (_streamOwner != merchant.user.uid) {
+          _streamOwner = merchant.user.uid;
+          _ordersStream = _watchOrders(merchant);
+        }
+        return _buildSchedule(context, merchant.user.uid);
+      }),
+    );
+  }
+
+
+  Widget _buildSchedule(BuildContext context, String merchantUid) {
     const Color headerBlue = Color(0xFF0F2C59);
     const Color goldColor = Color(0xFFC49A45);
     const Color bgColor = Color(0xFFF8F9FA);
@@ -123,42 +111,36 @@ class _InstallmentScheduleScreenState extends State<InstallmentScheduleScreen> {
     double screenHeight = MediaQuery.of(context).size.height;
     double dynamicHeight = screenHeight < 750 ? 320 : 420;
 
-   if (_isLoadingPhone) {
-      return const Material(
-        color: bgColor, // تغيير الشفافية إلى لون الخلفية المريح
-        child: Center(
-          child: Padding(
-            padding: EdgeInsets.all(20.0), 
-            child: CircularProgressIndicator(color: headerBlue)
-          )
-        )
-      );
-    }
-
     return Material(
-      color: bgColor, // تغيير الشفافية إلى لون الخلفية المريح
-     child: Directionality(
+      color: bgColor,
+      child: Directionality(
         textDirection: TextDirection.rtl,
-        child: StreamBuilder<QuerySnapshot>(
-        initialData: widget.initialOrdersData, // 🌟 السطر السحري الذي يعرض القطعة فوراً
-        stream: _ordersStream, 
-        builder: (context, snapshot) {
-          // 🌟 تعديل الشرط ليتجاهل شاشة التحميل إذا كانت البيانات جاهزة
-          if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-            return const Center(child: Padding(padding: EdgeInsets.all(20.0), child: CircularProgressIndicator(color: headerBlue)));
-          }
-          if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-            return const SizedBox.shrink();
-          }
+        child: StreamBuilder<List<DocumentSnapshot<Map<String, dynamic>>>>(
+          key: ValueKey((merchantUid, widget.orderId)),
+          stream: _ordersStream,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Center(child: OutlinedButton(
+                onPressed: () => setState(() {
+                  _streamOwner = null;
+                  _ordersStream = null;
+                }),
+                child: const Text('تعذّر تحميل الأقساط. حاول مرة ثانية.'),
+              ));
+            }
+            if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+              return const Center(child: CircularProgressIndicator(color: headerBlue));
+            }
 
           List<Map<String, dynamic>> allItems = [];
           Map<String, dynamic>? customerInfo;
 
-         for (var doc in snapshot.data!.docs) {
-            var data = doc.data() as Map<String, dynamic>;
+         for (final doc in snapshot.data ?? const <DocumentSnapshot<Map<String, dynamic>>>[]) {
+            final data = doc.data();
+            if (data == null) continue;
             
-            // 🌟 الإضافة الجذرية هنا: تجاهل أي طلب لم يتم تجهيزه بعد لمنعه من الظهور في الجدول 🌟
-            if (data['status'] != 'prepared') {
+            if (data['orderType'] != 'installment' ||
+                !['prepared', 'delivered', 'completed'].contains(data['status'])) {
               continue;
             }
 
@@ -188,7 +170,9 @@ class _InstallmentScheduleScreenState extends State<InstallmentScheduleScreen> {
             return timeB.compareTo(timeA); // ترتيب تنازلي 
           });
           
-          if (allItems.isEmpty) return const SizedBox.shrink();
+          if (allItems.isEmpty) {
+            return const Center(child: Text('ماكو أقساط لهذا الطلب.'));
+          }
 
           // 🌟 الحل السحري: البحث عن القطعة المطلوبة والانتقال إليها فوراً
           bool targetFound = false;
@@ -230,6 +214,7 @@ class _InstallmentScheduleScreenState extends State<InstallmentScheduleScreen> {
           }
 
           String name = customerInfo?['customerName'] ?? 'زبون';
+          final customerPhone = (customerInfo?['customerPhone'] ?? customerInfo?['phone'] ?? '').toString();
           String gov = customerInfo?['governorate'] ?? '';
           String district = customerInfo?['district'] ?? '';
           String subDistrict = customerInfo?['subDistrict'] ?? '';
@@ -414,7 +399,7 @@ SizedBox(
                           Expanded(
                             child: ElevatedButton(
                               style: _buttonStyle(goldColor),
-                              onPressed: () => _makePhoneCall(widget.shopPhone),
+                              onPressed: customerPhone.isEmpty ? null : () => _makePhoneCall(customerPhone),
                               child: const Text("اتصال", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
                             ),
                           ),
@@ -429,41 +414,6 @@ SizedBox(
                             ),
                           ],
                         ],
-                      ),
-                      const SizedBox(height: 15),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          style: _buttonStyle(Colors.red.shade600),
-                          onPressed: () {
-                            Get.defaultDialog(
-                              title: "حذف عقد الأقساط",
-                              titleStyle: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
-                              middleText: "هل أنت متأكد من حذف هذا العقد الخاص بالقطعة الحالية بالكامل؟",
-                              textConfirm: "حذف", textCancel: "إلغاء",
-                              confirmTextColor: Colors.white, buttonColor: Colors.red,
-                             onConfirm: () async {
-                                Get.back();
-                                try { 
-                                  String docToDelete = allItems[_currentPage]['docId'];
-                                  
-                                  // 🌟 1. مسح جميع الإشعارات المرتبطة بهذا العقد قبل حذفه 🌟
-                                  var notifs = await FirebaseFirestore.instance
-                                      .collection('company_notifications')
-                                      .where('orderId', isEqualTo: docToDelete)
-                                      .get();
-                                  for (var doc in notifs.docs) {
-                                    await doc.reference.delete();
-                                  }
-
-                                  // 🌟 2. حذف العقد نفسه من قاعدة البيانات 🌟
-                                  await FirebaseFirestore.instance.collection('market_orders').doc(docToDelete).delete(); 
-                                } catch (e) {}
-                              },
-                            );
-                          },
-                          child: const Text("حذف العقد", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-                        ),
                       ),
                     ],
                   ),
@@ -598,7 +548,8 @@ class MonthInstallmentItem extends StatefulWidget {
 class _MonthInstallmentItemState extends State<MonthInstallmentItem> {
   late bool isPaid;
   late String paymentDateStr; 
-  bool isOverdue = false; 
+  bool isOverdue = false;
+  bool _updatingPayment = false; 
   String dueDateStr = ""; 
   Timer? _liveTimer; 
 
@@ -733,8 +684,11 @@ class _MonthInstallmentItemState extends State<MonthInstallmentItem> {
           ),
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () async {
+            onTap: _updatingPayment ? null : () async {
               Future<void> updateStatus(bool newStatus) async {
+                if (!mounted || _updatingPayment) return;
+                final previousPaid = isPaid;
+                final previousDate = paymentDateStr;
                 String currentDateStr = "";
                 if (newStatus) {
                   DateTime now = DateTime.now();
@@ -744,6 +698,7 @@ class _MonthInstallmentItemState extends State<MonthInstallmentItem> {
                 }
 
                 setState(() { 
+                  _updatingPayment = true;
                   isPaid = newStatus; 
                   paymentDateStr = currentDateStr; 
                   _calculateDueDate();
@@ -755,27 +710,28 @@ class _MonthInstallmentItemState extends State<MonthInstallmentItem> {
                   
                   await FirebaseFirestore.instance.runTransaction((transaction) async {
                     DocumentSnapshot snapshot = await transaction.get(docRef);
-                    if (!snapshot.exists) return;
+                    if (!snapshot.exists) throw StateError('الطلب غير موجود.');
 
                     List<dynamic> items = List.from(snapshot.get('items') ?? []);
                     
-                    if (widget.itemIndex < items.length) {
-                      Map<String, dynamic> currentItem = Map<String, dynamic>.from(items[widget.itemIndex]);
-                      
-                      List<dynamic> updatedMonths = List.from(currentItem['paidMonths'] ?? widget.paidMonths);
-                      while (updatedMonths.length < widget.monthsCount) { updatedMonths.add(false); }
-                      updatedMonths[widget.index] = newStatus; 
-                      
-                      List<dynamic> updatedDates = List.from(currentItem['paymentDates'] ?? widget.paymentDates);
-                      while (updatedDates.length < widget.monthsCount) { updatedDates.add(""); }
-                      updatedDates[widget.index] = currentDateStr; 
-
-                      currentItem['paidMonths'] = updatedMonths;
-                      currentItem['paymentDates'] = updatedDates;
-                      items[widget.itemIndex] = currentItem;
-                      
-                      transaction.update(docRef, {'items': items});
+                    if (widget.itemIndex >= items.length) {
+                      throw StateError('القطعة غير موجودة.');
                     }
+                    Map<String, dynamic> currentItem = Map<String, dynamic>.from(items[widget.itemIndex]);
+                    
+                    List<dynamic> updatedMonths = List.from(currentItem['paidMonths'] ?? widget.paidMonths);
+                    while (updatedMonths.length < widget.monthsCount) { updatedMonths.add(false); }
+                    updatedMonths[widget.index] = newStatus; 
+                    
+                    List<dynamic> updatedDates = List.from(currentItem['paymentDates'] ?? widget.paymentDates);
+                    while (updatedDates.length < widget.monthsCount) { updatedDates.add(""); }
+                    updatedDates[widget.index] = currentDateStr; 
+
+                    currentItem['paidMonths'] = updatedMonths;
+                    currentItem['paymentDates'] = updatedDates;
+                    items[widget.itemIndex] = currentItem;
+                    
+                    transaction.update(docRef, {'items': items});
                   });
 
                 // 🌟 مسح إشعار الشهر المسدد فقط بمجرد التسديد 🌟
@@ -811,11 +767,17 @@ class _MonthInstallmentItemState extends State<MonthInstallmentItem> {
                   }
 
                 } catch (e) {
-                  setState(() { 
-                    isPaid = !newStatus; 
-                    _calculateDueDate();
-                    _startLiveTimer();
-                  });
+                  if (mounted) {
+                    setState(() {
+                      isPaid = previousPaid;
+                      paymentDateStr = previousDate;
+                      _calculateDueDate();
+                      _startLiveTimer();
+                    });
+                    Get.snackbar('تعذّر تسجيل الدفعة', 'حدّث جدول الأقساط وحاول مرة ثانية.');
+                  }
+                } finally {
+                  if (mounted) setState(() => _updatingPayment = false);
                 }
               }
 

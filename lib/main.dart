@@ -1,3 +1,5 @@
+import 'widgets/shop_phone_verification.dart' show internationalShopPhone;
+import 'widgets/retail_shop_session.dart';
 // في أعلى الملف (أضف الاستيرادين مع orders_controller):
 import 'controller/orders_controller.dart';
 import 'controller/trader_orders_controller.dart';
@@ -21,9 +23,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options copy.dart'; 
 import 'views/orders_screen.dart'; 
 import 'views/location_picker.dart'; 
-// استدعاء ملف الإشعارات في الأعلى
-import 'widgets/notification_service.dart';
-// استدعاء ملف الإشعارات في الأعلى
 import 'widgets/notification_service.dart';
 
 List<CameraDescription> cameras = [];
@@ -84,11 +83,19 @@ class SplashScreen extends StatefulWidget {
 }
 
 class _SplashScreenState extends State<SplashScreen> {
+  bool _loadFailed = false;
+  late final StreamSubscription<RemoteMessage> _notificationSubscription;
+
   @override
   void initState() {
     super.initState();
     _checkLoginStatus();
-    FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+    _notificationSubscription = FirebaseMessaging.onMessageOpenedApp.listen((message) async {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted || (prefs.getString('shop_phone') ?? '').isEmpty ||
+          FirebaseAuth.instance.currentUser == null) {
+        return;
+      }
       String? type = message.data['type'];
       
       if (type == 'new_company_order') {
@@ -124,74 +131,100 @@ class _SplashScreenState extends State<SplashScreen> {
     });
   }
 
- Future<void> _checkLoginStatus() async {
-    await Future.delayed(const Duration(seconds: 1));
-    final prefs = await SharedPreferences.getInstance();
-    final String? shopPhone = prefs.getString('shop_phone');
+  @override
+  void dispose() {
+    _notificationSubscription.cancel();
+    super.dispose();
+  }
 
-    if (shopPhone == null || shopPhone.isEmpty) {
-      if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const MaintenanceFormScreen()));
-      return;
-    }
-
+  Future<void> _checkLoginStatus() async {
     try {
-      // 🌟 1. ضمان تفعيل مصادقة الفايربيس قبل أي قراءة لكي لا يرفض السيرفر جلب الأقسام والطلبات
-      if (FirebaseAuth.instance.currentUser == null) {
-        await FirebaseAuth.instance.signInAnonymously();
+      final prefs = await SharedPreferences.getInstance();
+      final savedPhone = prefs.getString('shop_phone');
+      final user = await shopDeviceUser();
+      final application = (await shopApplication(user)
+          .get(const GetOptions(source: Source.server))).data();
+      if (!mounted) return;
+
+      void open(Widget page) => Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => page),
+      );
+
+      if (application?['status'] == 'pending') {
+        open(WaitingScreen(user: user, initialApplication: application));
+        return;
       }
-
-      // 🌟 2. توحيد صيغة الرقم لضمان التطابق 100%
-      String cleanPhone = shopPhone.replaceAll(RegExp(r'[^\d]'), '');
-      if (cleanPhone.startsWith('964')) cleanPhone = '0${cleanPhone.substring(3)}';
-      if (cleanPhone.startsWith('00964')) cleanPhone = '0${cleanPhone.substring(5)}';
-      await prefs.setString('shop_phone', cleanPhone);
-
-      final snapshot = await FirebaseFirestore.instance
-          .collection('shops')
-          .where('phone', isEqualTo: cleanPhone)
-          .limit(1)
-          .get();
-
-      if (snapshot.docs.isNotEmpty) {
-        final data = snapshot.docs.first.data();
-        bool isApproved = data.containsKey('isApproved') ? data['isApproved'] : false;
-
-        // 🌟 3. حفظ بيانات المحل في الكاش فوراً (مع استبعاد Timestamp لكي لا يفشل الحفظ)
-        Map<String, dynamic> cacheableMap = Map<String, dynamic>.from(data);
-        cacheableMap.removeWhere((key, value) => value is Timestamp);
-        await prefs.setString('cached_shop_data', jsonEncode(cacheableMap));
-
-        if (mounted) {
-          if (isApproved) {
-            // 🌟 4. تهيئة الكنترولرات بالبيانات الجاهزة قبل فتح OrdersScreen!
-            Get.delete<OrdersController>(force: true);
-            Get.delete<TraderOrdersController>(force: true);
-            
-            final ordersCtrl = Get.put(OrdersController(), permanent: true);
-            ordersCtrl.shopPhone = cleanPhone;
-            ordersCtrl.shopData.assignAll(data);
-            ordersCtrl.isLoading.value = false;
-
-            final traderCtrl = Get.put(TraderOrdersController(), permanent: true);
-            traderCtrl.listenToIncomingOrders(forcePhone: cleanPhone);
-
-            Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const OrdersScreen()));
-          } else {
-            Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => WaitingScreen(userPhone: cleanPhone)));
-          }
+      if (application?['status'] == 'withdrawn') {
+        open(MaintenanceFormScreen(prefilledApplication: application));
+        return;
+      }
+      final international = internationalShopPhone(savedPhone ?? '');
+      final phone = international == null ? null : '0${international.substring(4)}';
+      final session = phone == null ? null : RetailShopSession.from(user, phone, application);
+      if (session == null ||
+          (session.shopId != null && prefs.getString(RetailShopSession.loginUidKey) != user.uid)) {
+        final candidate = application?['phone'];
+        final approvedPhone = application?['status'] == 'approved' && candidate is String
+            ? candidate
+            : null;
+        if (approvedPhone != null || phone != null) {
+          open(LoginScreen(prefilledPhone: approvedPhone ?? phone));
+        } else {
+          open(const MaintenanceFormScreen());
         }
-      } else {
-        if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const MaintenanceFormScreen()));
+        return;
       }
-    } catch (e) {
-      debugPrint("خطأ في SplashScreen: $e");
-      // في حال ضعف الإنترنت، نفتح الشاشة بالاعتماد على الكاش المحفوظ بدلاً من رميه لشاشة التسجيل
-      if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const OrdersScreen()));
+
+      final shops = FirebaseFirestore.instance.collection('shops');
+      final data = session.shopId != null
+          ? (await shops.doc(session.shopId).get()).data()
+          : (await shops.where('phone', isEqualTo: phone).limit(1).get())
+              .docs.firstOrNull?.data();
+      if (!mounted) return;
+      if (data?['isBanned'] == true) {
+        open(BannedScreen(
+          reason: data?['banReason']?.toString() ?? 'مخالفة',
+          banUntil: (data?['banUntil'] as Timestamp?)?.toDate(),
+        ));
+        return;
+      }
+      if (data == null || data['isApproved'] != true) {
+        open(LoginScreen(prefilledPhone: phone));
+        return;
+      }
+
+      final cache = Map<String, dynamic>.from(data)
+        ..removeWhere((_, value) => value is Timestamp);
+      await prefs.setString('cached_shop_data', jsonEncode(cache));
+      if (!mounted) return;
+      Get.delete<OrdersController>(force: true);
+      Get.delete<TraderOrdersController>(force: true);
+      final orders = Get.put(OrdersController(), permanent: true);
+      orders.shopPhone = session.phone;
+      orders.shopData.assignAll(data);
+      orders.isLoading.value = false;
+      open(const OrdersScreen());
+    } catch (error) {
+      if (mounted) setState(() => _loadFailed = true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_loadFailed) {
+      return Scaffold(
+        body: Center(
+          child: OutlinedButton(
+            onPressed: () {
+              setState(() => _loadFailed = false);
+              _checkLoginStatus();
+            },
+            child: const Text('تعذّر تحميل جلسة المحل. حاول مرة ثانية'),
+          ),
+        ),
+      );
+    }
     return const Scaffold(
       body: Center(
         child: Column(
@@ -213,7 +246,16 @@ class _SplashScreenState extends State<SplashScreen> {
 // شاشة تسجيل المحلات 
 // ===============================================
 class MaintenanceFormScreen extends StatefulWidget {
-  const MaintenanceFormScreen({super.key});
+  const MaintenanceFormScreen({
+    super.key,
+    this.prefilledPhone,
+    this.prefilledApplication,
+    this.waitingUser,
+  });
+
+  final String? prefilledPhone;
+  final Map<String, dynamic>? prefilledApplication;
+  final User? waitingUser;
   @override
   State<MaintenanceFormScreen> createState() => _MaintenanceFormScreenState();
 }
@@ -224,14 +266,29 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _areaController = TextEditingController(); 
   final TextEditingController _faultController = TextEditingController(); 
-  final TextEditingController _repPhoneController = TextEditingController(); 
+  final TextEditingController _repPhoneController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _waitingUser = widget.waitingUser;
+    final application = widget.prefilledApplication;
+    _phoneController.text = widget.prefilledPhone ?? application?['phone']?.toString() ?? '';
+    _nameController.text = application?['technicianName']?.toString() ?? '';
+    _faultController.text = application?['shopName']?.toString() ?? '';
+    _areaController.text = application?['area']?.toString() ?? '';
+    _repPhoneController.text = application?['representativePhone']?.toString() ?? '';
+    _latitude = (application?['latitude'] as num?)?.toDouble();
+    _longitude = (application?['longitude'] as num?)?.toDouble();
+  }
 
   File? _deviceImageFile;
   File? _shopImageFile;
   bool _isLoading = false;
-  bool _showSuccessOverlay = false; 
   double? _latitude;
   double? _longitude;
+  User? _waitingUser;
+
  void _showLocationOptions() async {
     final LatLng? pickedLocation = await Navigator.push(
       context,
@@ -314,7 +371,8 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
 
     showDialog(context: context, barrierDismissible: false, builder: (context) => const Center(child: CircularProgressIndicator(color: Color(0xFF0083B0))));
     var repSnap = await FirebaseFirestore.instance.collection('representatives').where('phone', isEqualTo: repPhone).limit(1).get();
-    if (mounted) Navigator.pop(context); 
+    if (!mounted) return false;
+    Navigator.pop(context);
 
     if (repSnap.docs.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("عذراً، رقم المندوب المكتوب غير مسجل في النظام!"), backgroundColor: Colors.red));
@@ -323,7 +381,24 @@ class _MaintenanceFormScreenState extends State<MaintenanceFormScreen> {
 
     return true; 
   }
-Future<void> _submitData() async {
+  Future<void> _showWaitingScreen(User user) async {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      _waitingUser = user;
+    });
+    final withdrawn = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => WaitingScreen(user: user, hasFormBehind: true),
+      ),
+    );
+    if (mounted && withdrawn == true) {
+      setState(() => _waitingUser = null);
+    }
+  }
+
+  Future<void> _submitData() async {
     // 🌟 1. منع تعدد النقرات (حماية الزر الفورية)
     if (_isLoading) return;
 
@@ -339,14 +414,19 @@ Future<void> _submitData() async {
     String cleanPhone = _normalizePhone(_phoneController.text);
     
     try {
-      var existingShop = await FirebaseFirestore.instance.collection('shops').where('phone', isEqualTo: cleanPhone).limit(1).get();
-      
-      if (existingShop.docs.isNotEmpty) {
-        setState(() => _isLoading = false); // نوقف التحميل إذا وجدنا الرقم
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("هذا الرقم مسجل مسبقاً! جاري تحويلك لتسجيل الدخول..."), backgroundColor: Colors.orange));
-        await Future.delayed(const Duration(seconds: 2));
-        if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => LoginScreen(prefilledPhone: cleanPhone)));
-        return; 
+      final user = await shopDeviceUser();
+      final application = shopApplication(user);
+      final existing = (await application.get(const GetOptions(source: Source.server))).data();
+      if (!mounted) return;
+      if (existing?['status'] == 'pending') {
+        await _showWaitingScreen(user);
+        return;
+      }
+      if (existing?['status'] == 'approved') {
+        Navigator.pushReplacement(context, MaterialPageRoute(
+          builder: (_) => LoginScreen(prefilledPhone: existing?['phone'] as String?),
+        ));
+        return;
       }
 
       FocusScope.of(context).unfocus();
@@ -376,40 +456,31 @@ Future<void> _submitData() async {
         shopImageUrl = await shopRef.getDownloadURL();
       }
 
-      // حفظ البيانات في الفايربيس
-      await FirebaseFirestore.instance.collection('shops').add({
-        "technicianName": _nameController.text.trim(),
-        "phone": cleanPhone, 
-        "shopName": _faultController.text.trim(),
-        "area": _areaController.text.trim(), 
-        "representativePhone": _normalizePhone(_repPhoneController.text), 
-        "ownerImageUrl": deviceImageUrl, 
-        "shopImageUrl": shopImageUrl,   
-        "latitude": _latitude,   
-        "longitude": _longitude, 
-        "isApproved": false, 
-        "status": "pending",
-        "createdAt": FieldValue.serverTimestamp(),
-      }).timeout(const Duration(seconds: 15));
-      
-      // إرسال الإشعار للإدارة
-      await FirebaseFirestore.instance.collection('admin_notifications').add({
-        'title': '🏪 طلب انضمام فني صيانة جديد!',
-        'body': 'المحل ${_faultController.text.trim()} (بإدارة: ${_nameController.text.trim()}) بانتظار موافقتك الآن.',
+      final batch = FirebaseFirestore.instance.batch();
+      batch.set(application, {
+        'technicianName': _nameController.text.trim(),
+        'phone': cleanPhone,
+        'shopName': _faultController.text.trim(),
+        'merchantType': 'بيع الهواتف والكهربائيات',
+        'area': _areaController.text.trim(),
+        'representativePhone': _normalizePhone(_repPhoneController.text),
+        'ownerImageUrl': deviceImageUrl,
+        'shopImageUrl': shopImageUrl,
+        'latitude': _latitude,
+        'longitude': _longitude,
         'status': 'pending',
         'createdAt': FieldValue.serverTimestamp(),
-      }).timeout(const Duration(seconds: 15));
+      });
+      batch.set(shopApplicationNotification(user), {
+        'title': 'طلب انضمام محل جديد',
+        'body': '${_faultController.text.trim()} بانتظار الموافقة.',
+        'status': 'pending',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit().timeout(const Duration(seconds: 15));
 
-      if (!mounted) return;
-      setState(() => _isLoading = false);
-      setState(() => _showSuccessOverlay = true);
+      await _showWaitingScreen(user);
 
-      await Future.delayed(const Duration(seconds: 3));
-      if (mounted) {
-        setState(() => _showSuccessOverlay = false);
-        Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => LoginScreen(prefilledPhone: cleanPhone)));
-      }
-      
     } catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -553,8 +624,15 @@ Future<void> _submitData() async {
                         SizedBox(
                           width: double.infinity, height: 55,
                           child: ElevatedButton.icon(
-                            onPressed: _submitData, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0083B0), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15))),
-                            icon: const Icon(Icons.send, color: Colors.white), label: const Text("حفظ ومتابعة التوثيق", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
+                            onPressed: _waitingUser == null
+                                ? _submitData
+                                : () => _showWaitingScreen(_waitingUser!),
+                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0083B0), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15))),
+                            icon: Icon(_waitingUser == null ? Icons.send : Icons.schedule, color: Colors.white),
+                            label: Text(
+                              _waitingUser == null ? 'إرسال الطلب للأدمن' : 'متابعة حالة الطلب',
+                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                            ),
                           ),
                         ),
                         const SizedBox(height: 15),
@@ -573,30 +651,7 @@ Future<void> _submitData() async {
                 ),
               ),
             ),
-            if (_showSuccessOverlay) Positioned.fill(
-              child: Container(
-                color: Colors.white.withOpacity(0.95), 
-                child: Center(
-                  child: Directionality(
-                    textDirection: TextDirection.rtl,
-                    child: Container(
-                      margin: const EdgeInsets.all(24), padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 24),
-                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.black12, width: 1.5), boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 15, offset: Offset(0, 5))]),
-                      child: const Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.check_circle, color: Colors.green, size: 65),
-                          SizedBox(height: 20),
-                          Text("تم استلام المعلومات بنجاح", textAlign: TextAlign.center, style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.green)),
-                          SizedBox(height: 8),
-                          Text("سيتم توجيهك لشاشة توثيق هاتف المحل...", textAlign: TextAlign.center, style: TextStyle(fontSize: 16, color: Colors.black87, fontWeight: FontWeight.w500)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+
           ],
         ),
       ),
@@ -670,100 +725,79 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _loginPhoneController = TextEditingController();
-  final TextEditingController _otpController = TextEditingController();
   bool _isLoading = false;
-  bool _otpSent = false;
-  String _verificationId = "";
-  String _cleanPhoneForLogin = "";
+
+  @override
+  void dispose() {
+    _loginPhoneController.dispose();
+    super.dispose();
+  }
 
   @override void initState() {
     super.initState();
     if (widget.prefilledPhone != null) _loginPhoneController.text = widget.prefilledPhone!;
   }
 
-  String _normalizePhone(String rawNumber) {
-    String phone = rawNumber;
-    const arabic = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    const english = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
-    for (int i = 0; i < arabic.length; i++) {
-      phone = phone.replaceAll(arabic[i], english[i]);
-    }
-    return phone.replaceAll(RegExp(r'[^0-9]'), '');
-  }
-
-  Future<void> _verifyPhoneNumber() async {
-    if (_loginPhoneController.text.trim().isEmpty) return;
-    String checkPhone = _normalizePhone(_loginPhoneController.text);
-    if (!checkPhone.startsWith('078') && !checkPhone.startsWith('077')) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("عذراً، يجب أن يبدأ الرقم بـ 078 أو 077"), backgroundColor: Colors.red));
+  Future<void> _openApprovedShop() async {
+    final international = internationalShopPhone(_loginPhoneController.text);
+    if (international == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('أدخل رقم هاتف عراقي صالح.')),
+      );
       return;
     }
-    if (checkPhone.length != 11) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("الرقم المدخل غير صحيح، يجب أن يتكون من 11 رقماً!"), backgroundColor: Colors.red));
-      return;
-    }
-
+    final phone = '0${international.substring(4)}';
     FocusScope.of(context).unfocus();
     setState(() => _isLoading = true);
-
     try {
-      _cleanPhoneForLogin = checkPhone;
-      
-      var snap = await FirebaseFirestore.instance.collection('shops').where('phone', isEqualTo: _cleanPhoneForLogin).limit(1).get();
-
-    if (snap.docs.isNotEmpty) {
-        // 🌟 الدخول المباشر السريع بدون SMS (مع تسجيل مجهول لفتح قواعد فايربيس) 🌟
-        try {
-          await FirebaseAuth.instance.signInAnonymously();
-          await _loginUser(); 
-        } catch (authError) {
-          if (mounted) {
-            setState(() => _isLoading = false);
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("يرجى تفعيل (Anonymous) في إعدادات فايربيس أولاً"), backgroundColor: Colors.red));
-          }
+      final user = await shopDeviceUser();
+      final application = (await shopApplication(user)
+          .get(const GetOptions(source: Source.server))).data();
+      if (!mounted) return;
+      final session = RetailShopSession.from(user, phone, application);
+      if (session == null) {
+        if (application?['status'] == 'pending' && application?['phone'] == phone) {
+          Navigator.pushReplacement(context, MaterialPageRoute(
+            builder: (_) => WaitingScreen(user: user, initialApplication: application),
+          ));
+        } else if (application?['status'] == 'approved') {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('استخدم الرقم الموجود في استمارة هذا الجهاز.')),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('أرسل استمارة المحل حتى يعتمد الأدمن هذا الجهاز.')),
+          );
+          Navigator.pushReplacement(context, MaterialPageRoute(
+            builder: (_) => MaintenanceFormScreen(prefilledPhone: phone),
+          ));
         }
-      } else {
-        if (mounted) {
-          setState(() => _isLoading = false);
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("هذا الرقم غير مسجل، يرجى التسجيل أولاً"), backgroundColor: Colors.red));
-        }
+        return;
       }
+      await _loginUser(session);
     } catch (e) {
       if (mounted) {
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("حدث خطأ: $e"), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذّر تسجيل الدخول. حاول مرة ثانية.')),
+        );
       }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  Future<void> _verifyOTPAndLogin() async {
-    if (_otpController.text.trim().length != 6) return;
-    FocusScope.of(context).unfocus();
-    setState(() => _isLoading = true);
-
-    try {
-      PhoneAuthCredential credential = PhoneAuthProvider.credential(verificationId: _verificationId, smsCode: _otpController.text.trim());
-      await FirebaseAuth.instance.signInWithCredential(credential);
-       
-      await _loginUser();
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("الرمز غير صحيح، حاول مرة أخرى"), backgroundColor: Colors.red));
-      }
-    }
-  }
-Future<void> _loginUser() async {
+  Future<void> _loginUser(RetailShopSession session) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('cached_shop_data'); // 🌟 مسح أي كاش سابق قبل الدخول بالحساب الجديد
-    await prefs.setString('shop_phone', _cleanPhoneForLogin);
+    await prefs.setString('shop_phone', session.phone);
+    await prefs.setString(RetailShopSession.loginUidKey, session.user.uid);
     
     // 🌟 تنظيف الذاكرة بالكامل لضمان تحميل طلبات وتبويبات الحساب الجديد فقط
     Get.delete<OrdersController>(force: true);
     Get.delete<TraderOrdersController>(force: true);
 
     // 🌟 حفظ التوكن فوراً بعد نجاح تسجيل الدخول
-    await NotificationService.saveDeviceToken();
+    unawaited(NotificationService.saveDeviceToken());
 
     if (mounted) Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const SplashScreen()), (route) => false);
   }
@@ -782,15 +816,9 @@ Future<void> _loginUser() async {
               const Icon(Icons.security, size: 80, color: Color(0xFF0083B0)),
               const SizedBox(height: 20),
               
-              if (!_otpSent) ...[
-                TextField(controller: _loginPhoneController, decoration: const InputDecoration(labelText: "رقم هاتف الشركة", border: OutlineInputBorder(), prefixIcon: Icon(Icons.phone)), keyboardType: TextInputType.phone),
-                const SizedBox(height: 20),
-                SizedBox(width: double.infinity, height: 50, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0083B0)), onPressed: _isLoading ? null : _verifyPhoneNumber, child: _isLoading ? const CircularProgressIndicator(color: Colors.white) : const Text("إرسال رمز التأكيد", style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)))),
-              ] else ...[
-                TextField(controller: _otpController, decoration: const InputDecoration(labelText: "أدخل الرمز (6 أرقام)", border: OutlineInputBorder(), prefixIcon: Icon(Icons.sms)), keyboardType: TextInputType.number, maxLength: 6, textAlign: TextAlign.center, style: const TextStyle(fontSize: 22, letterSpacing: 5)),
-                const SizedBox(height: 20),
-                SizedBox(width: double.infinity, height: 50, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.green), onPressed: _isLoading ? null : _verifyOTPAndLogin, child: _isLoading ? const CircularProgressIndicator(color: Colors.white) : const Text("تأكيد وتسجيل الدخول", style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)))),
-              ]
+              TextField(controller: _loginPhoneController, decoration: const InputDecoration(labelText: "رقم هاتف الشركة", border: OutlineInputBorder(), prefixIcon: Icon(Icons.phone)), keyboardType: TextInputType.phone),
+              const SizedBox(height: 20),
+              SizedBox(width: double.infinity, height: 50, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0083B0)), onPressed: _isLoading ? null : _openApprovedShop, child: _isLoading ? const CircularProgressIndicator(color: Colors.white) : const Text("تأكيد رقم المحل", style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)))),
             ],
           ),
         ),
@@ -800,37 +828,125 @@ Future<void> _loginUser() async {
   }
 }
 
-class WaitingScreen extends StatelessWidget {
-  final String userPhone;
-  const WaitingScreen({super.key, required this.userPhone});
+class WaitingScreen extends StatefulWidget {
+  const WaitingScreen({
+    super.key,
+    required this.user,
+    this.hasFormBehind = false,
+    this.initialApplication,
+  });
 
-  @override Widget build(BuildContext context) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance.collection('shops').where('phone', isEqualTo: userPhone).snapshots(),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-        var docs = snapshot.data!.docs;
-        if (docs.isNotEmpty) {
-          final data = docs.first.data() as Map<String, dynamic>?;
-          bool isApproved = (data != null && data.containsKey('isApproved')) ? data['isApproved'] : false; 
-          if (isApproved == true) {
-            WidgetsBinding.instance.addPostFrameCallback((_) { Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const OrdersScreen())); });
+  final User user;
+  final bool hasFormBehind;
+  final Map<String, dynamic>? initialApplication;
+
+  @override
+  State<WaitingScreen> createState() => _WaitingScreenState();
+}
+
+class _WaitingScreenState extends State<WaitingScreen> {
+  late final _application = shopApplication(widget.user);
+  late final _updates = _application.snapshots(includeMetadataChanges: true);
+  bool _withdrawing = false;
+
+  void _returnToForm(Map<String, dynamic>? application) {
+    final navigator = Navigator.of(context);
+    if (widget.hasFormBehind && navigator.canPop()) {
+      navigator.pop(true);
+      return;
+    }
+    navigator.pushReplacement(MaterialPageRoute(
+      builder: (_) => MaintenanceFormScreen(prefilledApplication: application),
+    ));
+  }
+
+  Future<void> _withdrawAndReturn(Map<String, dynamic>? displayed) async {
+    if (_withdrawing) return;
+    setState(() => _withdrawing = true);
+    try {
+      final application = await FirebaseFirestore.instance
+          .runTransaction<Map<String, dynamic>?>((transaction) async {
+        final current = (await transaction.get(_application)).data();
+        if (current?['status'] == 'approved') return null;
+        if (current?['status'] == 'pending') {
+          if (displayed != null && current?['createdAt'] != displayed['createdAt']) {
+            throw StateError('تغيّر الطلب. راجع حالته وأعد المحاولة.');
           }
+          transaction.update(_application, {'status': 'withdrawn'});
+          transaction.delete(shopApplicationNotification(widget.user));
+        }
+        return current ?? displayed ?? <String, dynamic>{};
+      });
+      if (!mounted) return;
+      if (application == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('وافق الأدمن على الطلب قبل سحبه.')),
+        );
+        return;
+      }
+      _returnToForm(application);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is StateError
+              ? error.message
+              : 'تعذّر سحب الطلب. تأكد من الاتصال وحاول مرة ثانية.'),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _withdrawing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: _updates,
+      builder: (context, snapshot) {
+        final application = snapshot.data?.data() ?? widget.initialApplication;
+        final appBar = AppBar(
+          title: const Text('طلب الانضمام'),
+          leading: _withdrawing
+              ? const Center(child: SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ))
+              : BackButton(onPressed: () => _withdrawAndReturn(application)),
+        );
+        if (snapshot.hasError) {
+          return Scaffold(
+            appBar: appBar,
+            body: const Center(child: Text('تعذّر تحميل حالة الطلب.')),
+          );
+        }
+        final status = application?['status'];
+        if (status == 'approved' && snapshot.data?.metadata.isFromCache == false) {
+          return LoginScreen(prefilledPhone: application?['phone'] as String?);
+        }
+        if (status == 'rejected' || status == 'withdrawn') {
+          return Scaffold(
+            appBar: appBar,
+            body: Center(child: FilledButton(
+              onPressed: _withdrawing ? null : () => _returnToForm(application),
+              child: Text(status == 'rejected'
+                  ? 'لم يُعتمد الطلب. عدّل الاستمارة وأرسلها مجدداً'
+                  : 'سُحب الطلب. افتح الاستمارة للإرسال مجدداً'),
+            )),
+          );
         }
         return Scaffold(
-          body: Center(
+          appBar: appBar,
+          body: const Center(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: EdgeInsets.all(24),
               child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: const [
-                  Icon(Icons.access_time_filled, size: 90, color: Colors.orange),
-                  SizedBox(height: 20),
-                  Text("حسابك قيد المراجعة ⏳", style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.orange)),
-                  SizedBox(height: 10),
-                  Text("تم توثيق هاتفك بنجاح. بمجرد موافقة الإدارة، سيتم فتح التطبيق آلياً.", textAlign: TextAlign.center, style: TextStyle(fontSize: 16, color: Colors.black54)),
-                  SizedBox(height: 30),
-                  CircularProgressIndicator(color: Color(0xFF0083B0)),
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.access_time_filled, size: 72, color: Colors.orange),
+                  SizedBox(height: 16),
+                  Text('حسابك قيد المراجعة', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                  SizedBox(height: 8),
+                  Text('بعد موافقة الأدمن يظهر زر تأكيد رقم المحل للدخول.', textAlign: TextAlign.center),
                 ],
               ),
             ),

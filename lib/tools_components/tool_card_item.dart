@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'product_photo_gallery.dart';
+import 'stock_depleted_strip.dart';
 
 class ToolCardItem extends StatelessWidget {
   final Map<String, dynamic> tool;
@@ -18,16 +19,6 @@ class ToolCardItem extends StatelessWidget {
     required this.onDelete,
     required this.onImageTap,
   });
-
-  Widget _buildSafeImage(String imageUrl, {BoxFit fit = BoxFit.cover}) {
-    if (imageUrl.isEmpty) return const Icon(Icons.broken_image, color: Colors.grey);
-    return CachedNetworkImage(
-      imageUrl: imageUrl,
-      fit: fit,
-      placeholder: (context, url) => const Center(child: CircularProgressIndicator(color: Color(0xFF0083B0), strokeWidth: 2)),
-      errorWidget: (context, url, error) => const Icon(Icons.broken_image, color: Colors.grey),
-    );
-  }
 
   Widget _buildStatField(String label, String value, MaterialColor color, bool isOutOfStock) {
     return Padding(
@@ -79,7 +70,7 @@ class ToolCardItem extends StatelessWidget {
     String priceString = tool['price']?.toString() ?? '0';
     String formattedPrice = priceString.replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},'); 
     
-    String imagePath = tool['imagePath'] ?? '';
+    final images = productImageUrls(tool);
     String details = tool['details'] ?? '';
 
     bool isInstallment = tool['isInstallment'] ?? false;
@@ -120,6 +111,10 @@ class ToolCardItem extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (isOutOfStock) ...[
+              const ClipRRect(borderRadius: BorderRadius.all(Radius.circular(6)), child: StockDepletedStrip()),
+              const SizedBox(height: 5),
+            ],
             Row(
               children: [
                 Expanded(child: Divider(color: Colors.grey.shade400, thickness: 1)),
@@ -203,7 +198,7 @@ class ToolCardItem extends StatelessWidget {
                       // إزالة الـ 8 بكسل السفلية لتنتهي الصورة على نفس خط آخر حقل بالضبط
                       padding: const EdgeInsets.only(bottom: 8.0),
                       child: GestureDetector(
-                        onTap: () => onImageTap(imagePath),
+                        onTap: images.length == 1 ? () => onImageTap(images.first) : null,
                         child: Container(
                           height: double.infinity,
                           decoration: BoxDecoration(
@@ -214,8 +209,11 @@ class ToolCardItem extends StatelessWidget {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              imagePath.isNotEmpty
-                                  ? ClipRRect(borderRadius: BorderRadius.circular(8), child: _buildSafeImage(imagePath, fit: BoxFit.cover))
+                              images.isNotEmpty
+                                  ? ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: ProductPhotoGallery(imageUrls: images),
+                                    )
                                   : const Column(
                                       mainAxisAlignment: MainAxisAlignment.center,
                                       children: [
@@ -224,24 +222,7 @@ class ToolCardItem extends StatelessWidget {
                                         Text("لا توجد صورة", style: TextStyle(color: Colors.blueGrey, fontSize: 12, fontWeight: FontWeight.bold)),
                                       ],
                                     ),
-                              if (isOutOfStock)
-                                Positioned(
-                                  bottom: 0,
-                                  left: 0,
-                                  right: 0,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: Colors.red.withOpacity(0.9),
-                                      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
-                                    ),
-                                    padding: const EdgeInsets.symmetric(vertical: 6),
-                                    child: const Text(
-                                      "نفدت الكمية",
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                                    ),
-                                  ),
-                                ),
+
                             ],
                           ),
                         ),

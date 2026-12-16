@@ -1,118 +1,155 @@
-import 'package:get/get.dart';
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:async'; // 🌟 تمت الإضافة لدعم StreamSubscription
+
+import '../widgets/retail_shop_session.dart';
+
+Query<Map<String, dynamic>> marketOrdersForShop(RetailShopSession merchant) {
+  return FirebaseFirestore.instance.collection('market_orders').where(
+        'shopId', whereIn: merchant.orderShopIds.toList(),
+      );
+}
 
 class TraderOrdersController extends GetxController {
-  RxList<QueryDocumentSnapshot> incomingOrders = <QueryDocumentSnapshot>[].obs;
-  RxBool isLoading = true.obs;
-  RxDouble companyLat = 0.0.obs;
-  RxDouble companyLng = 0.0.obs;
-  StreamSubscription<QuerySnapshot>? _ordersSubscription; // 🌟 التحكم بالاستماع
+  final incomingOrders = <QueryDocumentSnapshot<Map<String, dynamic>>>[].obs;
+  final isCheckingSession = true.obs;
+  final isVerified = false.obs;
+  final isLoading = false.obs;
+  final ordersFailed = false.obs;
+
+  StreamSubscription<User?>? _authSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _ordersSubscription;
+  RetailShopSession? _merchant;
+  int _generation = 0;
+
+  User? get verifiedMerchant => shopSession?.user;
+
+  RetailShopSession? get shopSession {
+    final merchant = _merchant;
+    return merchant?.user.uid == FirebaseAuth.instance.currentUser?.uid ? merchant : null;
+  }
 
   @override
   void onInit() {
     super.onInit();
-    listenToIncomingOrders();
+    _authSubscription = FirebaseAuth.instance.authStateChanges().listen(
+          (_) => listenToIncomingOrders(),
+        );
   }
 
   @override
   void onClose() {
-    _ordersSubscription?.cancel(); // 🌟 إيقاف الاستماع للحساب القديم فوراً عند حذفه
+    _generation++;
+    _authSubscription?.cancel();
+    _ordersSubscription?.cancel();
     super.onClose();
   }
 
   int get preparationOrdersCount => incomingOrders.where((doc) {
-    var data = doc.data() as Map<String, dynamic>;
-    String status = data['status'] ?? 'pending';
-    return status == 'pending' || status == 'accepted';
-  }).length;
+        final status = doc.data()['status'] ?? 'pending';
+        return status == 'pending' || status == 'accepted';
+      }).map((doc) {
+        final batch = doc.data()['fulfillmentBatchId'];
+        return batch is String && batch.isNotEmpty ? 'batch:$batch' : 'order:${doc.id}';
+      }).toSet().length;
 
- void listenToIncomingOrders({String? forcePhone}) async {
-    isLoading.value = true;
-    await _ordersSubscription?.cancel();
+  Future<void> listenToIncomingOrders() async {
+    final generation = ++_generation;
+    final previous = _ordersSubscription;
+    _ordersSubscription = null;
+    isCheckingSession.value = true;
+    isVerified.value = false;
+    isLoading.value = false;
+    ordersFailed.value = false;
     incomingOrders.clear();
+    _merchant = null;
 
-    String? currentCompanyPhone = forcePhone;
-    if (currentCompanyPhone == null || currentCompanyPhone.isEmpty) {
+    try {
+      await previous?.cancel();
       final prefs = await SharedPreferences.getInstance();
-      currentCompanyPhone = prefs.getString('shop_phone');
-    }
-
-    if (currentCompanyPhone == null || currentCompanyPhone.isEmpty) {
-      isLoading.value = false;
+      if (isClosed || generation != _generation) return;
+      final phone = prefs.getString('shop_phone');
+      final user = FirebaseAuth.instance.currentUser;
+      if (user != null && phone != null) {
+        final access = await shopApplication(user).get(const GetOptions(source: Source.server));
+        if (isClosed || generation != _generation ||
+            FirebaseAuth.instance.currentUser?.uid != user.uid) {
+          return;
+        }
+        _merchant = RetailShopSession.from(user, phone, access.data());
+      }
+    } catch (error) {
+      if (generation != _generation) return;
+      debugPrint('تعذّر تحميل جلسة المحل: $error');
+      ordersFailed.value = true;
+      isCheckingSession.value = false;
       return;
     }
+    final merchant = shopSession;
+    isCheckingSession.value = false;
+    if (merchant == null) return;
 
-    String cleanCurrentPhone = currentCompanyPhone.replaceAll(RegExp(r'[^\d]'), '');
-    if (cleanCurrentPhone.startsWith('964')) cleanCurrentPhone = '0${cleanCurrentPhone.substring(3)}';
-    if (cleanCurrentPhone.startsWith('00964')) cleanCurrentPhone = '0${cleanCurrentPhone.substring(5)}';
-
-    // 🌟 إزالة orderBy من استعلام الفايربيس المباشر لمنع توقف الاستماع بسبب Firebase Index، وترتيبها برمجياً
-    _ordersSubscription = FirebaseFirestore.instance
-        .collection('market_orders')
-        .where('shopId', isEqualTo: cleanCurrentPhone)
-        .snapshots()
-        .listen((snapshot) {
-      
-      if (!isLoading.value) {
-        for (var change in snapshot.docChanges) {
-          if (change.type == DocumentChangeType.added) {
-            Get.snackbar(
-              'طلب زبون جديد!', 
-              'تم استلام طلب شراء جديد.',
-              backgroundColor: Colors.green,
-              colorText: Colors.white,
-              snackPosition: SnackPosition.TOP,
-              icon: const Icon(Icons.shopping_bag, color: Colors.white),
-            );
-          }
+    isVerified.value = true;
+    isLoading.value = true;
+    _ordersSubscription = marketOrdersForShop(merchant).snapshots().listen(
+      (snapshot) {
+        if (generation != _generation ||
+            verifiedMerchant?.uid != merchant.user.uid) {
+          return;
         }
-      }
-
-      // 🌟 ترتيب الطلبات من الأحدث للأقدم برمجياً وبأمان تام
-      var sortedDocs = snapshot.docs.toList();
-      sortedDocs.sort((a, b) {
-        var dataA = a.data() as Map<String, dynamic>;
-        var dataB = b.data() as Map<String, dynamic>;
-        Timestamp? tA = dataA['createdAt'] as Timestamp?;
-        Timestamp? tB = dataB['createdAt'] as Timestamp?;
-        if (tA == null && tB == null) return 0;
-        if (tA == null) return 1;
-        if (tB == null) return -1;
-        return tB.compareTo(tA);
-      });
-
-      incomingOrders.assignAll(sortedDocs);
-      isLoading.value = false;
-    }, onError: (error) {
-      debugPrint("خطأ في جلب الطلبات: $error");
-      isLoading.value = false;
-    });
-  }
-  Future<void> acceptOrder(String orderId) async {
-    try {
-      await FirebaseFirestore.instance.collection('market_orders').doc(orderId).update({
-        'status': 'accepted',
-        'acceptedAt': FieldValue.serverTimestamp(),
-      });
-
-      Get.snackbar('نجاح', 'تمت الموافقة وجارٍ التجهيز وتم خصم العدد من المخزن', backgroundColor: Colors.green, colorText: Colors.white);
-    } catch (e) {
-      debugPrint('Error: $e');
-      Get.snackbar('خطأ', 'حدث خطأ أثناء تحديث الطلب', backgroundColor: Colors.red, colorText: Colors.white);
-    }
+        if (!isLoading.value &&
+            snapshot.docChanges.any(
+              (change) => change.type == DocumentChangeType.added,
+            )) {
+          Get.snackbar(
+            'طلب زبون جديد!',
+            'تم استلام طلب شراء جديد.',
+            backgroundColor: Colors.green,
+            colorText: Colors.white,
+            snackPosition: SnackPosition.TOP,
+            icon: const Icon(Icons.shopping_bag, color: Colors.white),
+          );
+        }
+        final orders = snapshot.docs.toList()
+          ..sort((a, b) {
+            final first = a.data()['createdAt'];
+            final second = b.data()['createdAt'];
+            if (first is! Timestamp) return second is Timestamp ? 1 : 0;
+            if (second is! Timestamp) return -1;
+            return second.compareTo(first);
+          });
+        incomingOrders.assignAll(orders);
+        isLoading.value = false;
+      },
+      onError: (Object error) {
+        if (generation != _generation) return;
+        incomingOrders.clear();
+        ordersFailed.value = true;
+        isLoading.value = false;
+        debugPrint('خطأ في جلب الطلبات: $error');
+      },
+    );
   }
 
-  Future<void> rejectOrder(String orderId) async {
-    try {
-      await FirebaseFirestore.instance.collection('market_orders').doc(orderId).update({
-        'status': 'rejected',
-      });
-      Get.snackbar('تم', 'تم رفض الطلب', backgroundColor: Colors.orange, colorText: Colors.white);
-    } catch (e) {
-      Get.snackbar('خطأ', 'حدث خطأ أثناء رفض الطلب', backgroundColor: Colors.red, colorText: Colors.white);
+  Future<void> updateOrderStatus(
+      Iterable<String> orderIds, String status) async {
+    if (verifiedMerchant == null) {
+      throw StateError('سجّل الدخول إلى حساب المحل المعتمد.');
     }
+    final db = FirebaseFirestore.instance;
+    final batch = db.batch();
+    for (final id in orderIds.toSet()) {
+      batch.update(db.collection('market_orders').doc(id), {
+        'status': status,
+        'updatedAt': FieldValue.serverTimestamp(),
+        if (status == 'rejected') 'rejectedAt': FieldValue.serverTimestamp(),
+        if (status == 'delivered') 'deliveredAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
   }
 }

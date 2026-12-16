@@ -17,7 +17,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../controller/orders_controller.dart';
 import 'shop_profile_screen.dart';
 import '../controller/trader_orders_controller.dart';
-import '../main.dart';
+import '../main.dart' show LoginScreen;
 
 class OrdersScreen extends StatefulWidget {
   final int initialTab;
@@ -75,7 +75,6 @@ class _OrdersScreenState extends State<OrdersScreen> with TickerProviderStateMix
         controller.shopPhone = cleanPhone;
         await controller.fetchShopData();
         controller.listenToBanStatus();
-        traderCtrl.listenToIncomingOrders();
         _listenToCompanyNotifications(cleanPhone);
       }
     } catch (e) {
@@ -300,10 +299,7 @@ class _OrdersScreenState extends State<OrdersScreen> with TickerProviderStateMix
         );
       }
 
-      // 🌟 الفحص الصارم: أي حساب ليس "كهربائيات" صراحةً سيفتح له قسم الهواتف والاكسسوارات كاملة (4 أقسام)
-      String merchantType = (controller.shopData['merchantType'] ?? 'هواتف').toString().trim();
-      bool isPhones = !merchantType.contains('كهربائيات');
-      int tabCount = isPhones ? 4 : 3;
+      const tabCount = 4;
       int safeInitialTab = widget.initialTab >= tabCount ? 0 : widget.initialTab;
 
       int dues = (controller.shopData['commissionDues'] as num?)?.toInt() ?? 0;
@@ -415,17 +411,16 @@ latestCompanyNotifs: _latestCompanyNotifs,                              onSeen: 
                   text: "أجهزة",
                   icon: Icon(Icons.devices_other),
                 ),
-                if (isPhones)
-                  const Tab(
-                    text: "اكسسوارات",
-                    icon: Icon(Icons.headphones),
-                  ),
+                const Tab(
+                  text: "اكسسوارات",
+                  icon: Icon(Icons.headphones),
+                ),
                 Tab(
                   text: "طلبات التجهيز",
                   icon: Obx(() {
                     return SmartBadge(
                       count: traderCtrl.preparationOrdersCount,
-                      tabIndex: isPhones ? 2 : 1,
+                      tabIndex: 2,
                       icon: Icons.build_circle,
                       isLoading: traderCtrl.isLoading.value,
                     );
@@ -445,17 +440,45 @@ latestCompanyNotifs: _latestCompanyNotifs,                              onSeen: 
                 isLimitExceeded
                     ? _buildLimitExceededMessage()
                     : const ToolsTabWidget(category: 'الأجهزة '),
-                if (isPhones)
-                  isLimitExceeded
-                      ? _buildLimitExceededMessage()
-                      : const ToolsTabWidget(category: 'اكسسوارات'),
-                TraderOrdersTabWidget(isPreparedTab: false),
-                TraderOrdersTabWidget(isPreparedTab: true),
+                isLimitExceeded
+                    ? _buildLimitExceededMessage()
+                    : const ToolsTabWidget(category: 'اكسسوارات'),
+                _buildProtectedOrders(),
+                _buildProtectedOrders(isPreparedTab: true),
               ],
             ),
           ),
         ),
       );
+    });
+  }
+
+  Widget _buildProtectedOrders({bool isPreparedTab = false}) {
+    return Obx(() {
+      if (traderCtrl.isCheckingSession.value) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (traderCtrl.ordersFailed.value) {
+        return Center(
+          child: OutlinedButton.icon(
+            onPressed: traderCtrl.listenToIncomingOrders,
+            icon: const Icon(Icons.refresh),
+            label: const Text('تعذّر تحميل الطلبات. حاول مرة ثانية'),
+          ),
+        );
+      }
+      if (!traderCtrl.isVerified.value) {
+        return Center(
+          child: FilledButton.icon(
+            onPressed: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => LoginScreen(prefilledPhone: controller.shopPhone),
+            )),
+            icon: const Icon(Icons.login),
+            label: const Text('الدخول إلى حساب المحل'),
+          ),
+        );
+      }
+      return TraderOrdersTabWidget(isPreparedTab: isPreparedTab);
     });
   }
 

@@ -1,3 +1,4 @@
+import 'retail_preparation_client.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -7,7 +8,6 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'dart:convert';
 import '../controller/trader_orders_controller.dart';
 import 'installment_schedule_screen.dart';
-import '../controller/orders_controller.dart';
 
 class TraderOrdersTabWidget extends StatefulWidget {
   final bool isPreparedTab;
@@ -37,22 +37,92 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
         : fallbackDocId.toUpperCase();
   }
 
-  Future<bool> _adjustInventoryStock(String offerId, int deltaQty) async {
-    if (offerId.isEmpty || deltaQty >= 0) return true;
+  bool _preparingOrders = false;
+
+  Future<void> _requestPreparation({
+    required String mode,
+    required List<dynamic> orders,
+    required List<dynamic> selected,
+    required String itemName,
+    String? offerId,
+    bool picked = true,
+    int? dueDay,
+  }) async {
+    if (_preparingOrders) return;
+    setState(() => _preparingOrders = true);
     try {
-      final offerSnap = await FirebaseFirestore.instance.collection('market_offers').doc(offerId).get();
-      if (!offerSnap.exists) return true;
-
-      final data = offerSnap.data() as Map<String, dynamic>;
-      int currentQty = int.tryParse(data['quantity']?.toString() ?? '0') ?? 0;
-
-      if (currentQty < deltaQty.abs()) {
-        return false;
+      final user = controller.verifiedMerchant;
+      if (user == null) throw StateError('سجّل الدخول إلى حساب المحل المعتمد.');
+      final prepared = await prepareMarketOrders(
+        merchant: user,
+        mode: mode,
+        orderIds: orders.map<String>((doc) => doc.id as String).toList(),
+        selectedIds: selected.map<String>((doc) => doc.id as String).toList(),
+        itemName: itemName,
+        offerId: offerId,
+        batchId: DateFormat('yyyy-MM-dd_HH:mm').format(DateTime.now()),
+        picked: picked,
+        dueDay: dueDay,
+      );
+      if (mounted && prepared > 0) {
+        final unavailable = mode == 'cash_out_of_stock';
+        Get.snackbar(
+          unavailable ? 'نفدت الكمية' : 'اكتمل التجهيز',
+          unavailable
+              ? 'تم إبلاغ الأدمن بعدم توفر القطعة.'
+              : 'تم خصم الكمية وتأكيد تجهيز القطعة.',
+          backgroundColor: unavailable ? Colors.orange : Colors.green,
+          colorText: Colors.white,
+        );
       }
-      return true;
-    } catch (e) {
-      return true;
+    } catch (error) {
+      if (mounted) {
+        Get.snackbar('تعذّر التجهيز',
+            error is StateError ? error.message : 'حدّث القائمة وحاول مرة ثانية.',
+            backgroundColor: Colors.red, colorText: Colors.white);
+      }
+    } finally {
+      if (mounted) setState(() => _preparingOrders = false);
     }
+  }
+
+  Widget _orderStatusButton(List<dynamic> orders, String status) {
+    final delivered = status == 'delivered';
+    final label = delivered ? 'تأكيد التسليم' : 'رفض الطلب';
+    final available = orders.where((doc) {
+      final current = doc.data()['status'];
+      return delivered ? current == 'prepared' :
+          ((current == 'pending' || current == 'accepted') && doc.data()['merchantPreparedLines'] == null && doc.data()['merchantOutOfStockLines'] == null && doc.data()['fulfillmentBatchId'] == null);
+    }).map<String>((doc) => doc.id as String).toList();
+    if (available.isEmpty) return const SizedBox.shrink();
+    return OutlinedButton.icon(
+      onPressed: () async {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(label),
+            content: Text(delivered
+                ? 'تأكيد تسليم الطلبات المحددة (${available.length}).'
+                : 'تأكيد رفض الطلبات المحددة (${available.length}).'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false),
+                  child: const Text('تراجع')),
+              FilledButton(onPressed: () => Navigator.pop(context, true),
+                  child: Text(label)),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+        try {
+          await controller.updateOrderStatus(available, status);
+          if (mounted) Get.snackbar('تم', delivered ? 'تم تأكيد التسليم.' : 'تم رفض الطلب.');
+        } catch (_) {
+          if (mounted) Get.snackbar('تعذّر تحديث الطلب', 'حدّث القائمة وحاول مرة ثانية.');
+        }
+      },
+      icon: Icon(delivered ? Icons.done_all : Icons.cancel_outlined),
+      label: Text(label),
+    );
   }
 
   Future<void> _makePhoneCall(String phoneNumber) async {
@@ -221,7 +291,6 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
     Map<String, dynamic> itemData,
     List<dynamic> orderDocs,
     bool isPreparedTab,
-    List<dynamic> allShopOrders,
     bool isInstallmentTab,
   ) {
     var orderFullData = orderDocs.first.data() as Map<String, dynamic>;
@@ -235,7 +304,9 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
     String img1 = (itemData['imagePath'] ?? '').toString().trim();
     if (img1.isNotEmpty && img1.length > 5) validImages.add(img1);
 
-    bool isPicked = itemData['isPicked'] ?? false;
+    final isPicked = itemData['isPicked'] == true;
+    final awaitingCommit = itemData['awaitingMerchantCommit'] == true;
+    final unavailable = itemData['outOfStock'] == true;
     String timeText = 'وقت غير محدد';
     if (orderFullData['createdAt'] != null) {
       DateTime dt = (orderFullData['createdAt'] as Timestamp).toDate();
@@ -403,138 +474,52 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
               ),
             ],
           ),
-          if (!isPreparedTab && !isInstallmentTab) ...[
+          if (unavailable)
+            const Chip(
+              avatar: Icon(Icons.inventory_2_outlined, color: Colors.red),
+              label: Text('نفدت الكمية', style: TextStyle(color: Colors.red)),
+            )
+          else if (!isPreparedTab && !isInstallmentTab) ...[
             const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor:
-                      isPicked ? Colors.green : Colors.blueGrey.shade50,
-                  foregroundColor:
-                      isPicked ? Colors.white : const Color(0xFF0083B0),
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    side: BorderSide(
-                      color: isPicked ? Colors.green : Colors.blueGrey.shade200,
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton(
+                    onPressed: isPicked || _preparingOrders ? null : () => _requestPreparation(
+                      mode: 'cash',
+                      orders: orderDocs,
+                      selected: orderDocs,
+                      itemName: partName,
+                      offerId: itemData['offerId'] is String ? itemData['offerId'] as String : null,
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(isPicked
+                          ? 'تم التجهيز'
+                          : awaitingCommit ? 'تثبيت التجهيز' : 'تم التجهيز'),
                     ),
                   ),
                 ),
-                onPressed: () async {
-                  try {
-                    bool newState = !isPicked;
-                    String offerId = (itemData['offerId'] ?? '').toString();
-
-                    if (newState == true) {
-                      bool stockUpdated = await _adjustInventoryStock(
-                        offerId,
-                        -totalItemQuantity,
-                      );
-                      if (!stockUpdated) {
-                        Get.snackbar(
-                          'نفدت الكمية ⚠️',
-                          'عذراً، الكمية المطلوبة من ($partName) غير متوفرة في المخزن حالياً!',
-                          backgroundColor: Colors.red,
-                          colorText: Colors.white,
-                        );
-                        return;
-                      }
-
-                      List<Future> updates = [];
-                      for (var doc in orderDocs) {
-                        var data = doc.data() as Map<String, dynamic>;
-                        List<dynamic> items = List.from(data['items'] ?? []);
-                        for (int i = 0; i < items.length; i++) {
-                          if (items[i]['name'] == partName) {
-                            items[i]['isPicked'] = true;
-                          }
-                        }
-                        updates.add(
-                          FirebaseFirestore.instance
-                              .collection('market_orders')
-                              .doc(doc.id)
-                              .update({'items': items}),
-                        );
-                      }
-                      await Future.wait(updates);
-
-                      bool allOthersPicked = true;
-                      for (var doc in allShopOrders) {
-                        var data = doc.data() as Map<String, dynamic>;
-                        List<dynamic> items = data['items'] ?? [];
-                        for (var item in items) {
-                          if (item['name'] == partName) continue;
-                          if (item['isPicked'] != true) {
-                            allOthersPicked = false;
-                            break;
-                          }
-                        }
-                        if (!allOthersPicked) break;
-                      }
-
-                      if (allOthersPicked) {
-                        String batchId = DateFormat('yyyy-MM-dd_HH:mm')
-                            .format(DateTime.now());
-                        List<Future> finalUpdates = [];
-                        for (var doc in allShopOrders) {
-                          finalUpdates.add(
-                            FirebaseFirestore.instance
-                                .collection('market_orders')
-                                .doc(doc.id)
-                                .update({
-                              'status': 'prepared',
-                              'batchId': batchId,
-                            }),
-                          );
-                        }
-                        await Future.wait(finalUpdates);
-                        Get.snackbar(
-                          'اكتمل التجهيز',
-                          'تم خصم المخزون ونقل الحاوية بالكامل إلى قسم تم التجهيز',
-                          backgroundColor: Colors.green,
-                          colorText: Colors.white,
-                        );
-                      }
-                    } else {
-                      await _adjustInventoryStock(offerId, totalItemQuantity);
-
-                      List<Future> updates = [];
-                      for (var doc in orderDocs) {
-                        var data = doc.data() as Map<String, dynamic>;
-                        List<dynamic> items = List.from(data['items'] ?? []);
-                        for (int i = 0; i < items.length; i++) {
-                          if (items[i]['name'] == partName) {
-                            items[i]['isPicked'] = false;
-                          }
-                        }
-                        updates.add(
-                          FirebaseFirestore.instance
-                              .collection('market_orders')
-                              .doc(doc.id)
-                              .update({'items': items}),
-                        );
-                      }
-                      await Future.wait(updates);
-                    }
-                  } catch (e) {
-                    Get.snackbar(
-                      'خطأ',
-                      'حدث خطأ أثناء التحديث',
-                      backgroundColor: Colors.red,
-                      colorText: Colors.white,
-                    );
-                  }
-                },
-                icon: Icon(
-                  isPicked ? Icons.check_circle : Icons.check,
-                  size: 20,
-                ),
-                label: Text(
-                  isPicked ? "تم التجهيز (صح) ✔️" : "تجهيز",
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ),
+                if (!isPicked) ...[
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _preparingOrders ? null : () => _requestPreparation(
+                        mode: 'cash_out_of_stock',
+                        orders: orderDocs,
+                        selected: orderDocs,
+                        itemName: partName,
+                        offerId: itemData['offerId'] is String ? itemData['offerId'] as String : null,
+                      ),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('نفدت الكمية'),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ],
           if (!isPreparedTab && isInstallmentTab) ...[
@@ -601,147 +586,13 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                     cancelTextColor: Colors.red,
                     onConfirm: () async {
                       Get.back();
-                      try {
-                        String offerId = (itemData['offerId'] ?? '').toString();
-                        bool stockUpdated = await _adjustInventoryStock(
-                          offerId,
-                          -1,
-                        );
-                        if (!stockUpdated) {
-                          Get.snackbar(
-                            'نفدت الكمية ⚠️',
-                            'عذراً، هذا الجهاز ($partName) نفد من المخزن ولا يمكن تجهيزه!',
-                            backgroundColor: Colors.red,
-                            colorText: Colors.white,
-                          );
-                          return;
-                        }
-
-                        String batchId = DateFormat('yyyy-MM-dd_HH:mm')
-                            .format(DateTime.now());
-
-                        final ordersCtrl = Get.find<OrdersController>();
-                        String currentShopName = ordersCtrl.shopData['name'] ??
-                            ordersCtrl.shopData['shopName'] ??
-                            'محل صيانة';
-                        String currentShopPhone =
-                            ordersCtrl.shopData['phone'] ?? 'غير متوفر';
-                        double? shopLat =
-                            ordersCtrl.shopData['latitude']?.toDouble();
-                        double? shopLng =
-                            ordersCtrl.shopData['longitude']?.toDouble();
-
-                        for (var order in orderDocs) {
-                          var orderData = order.data() as Map<String, dynamic>;
-                          List<dynamic> dbItems = List.from(
-                            orderData['items'] ?? [],
-                          );
-                          String customerPhone =
-                              orderData['customerPhone'] ?? '';
-
-                          int targetIndex = -1;
-                          for (int i = 0; i < dbItems.length; i++) {
-                            if (dbItems[i]['name'] == partName &&
-                                dbItems[i]['isPicked'] != true) {
-                              targetIndex = i;
-                              break;
-                            }
-                          }
-
-                          if (targetIndex != -1) {
-                            int currentQty =
-                                (dbItems[targetIndex]['quantity'] as num?)
-                                        ?.toInt() ??
-                                    1;
-                            String targetOrderId = order.id;
-
-                            if (dbItems.length == 1 && currentQty == 1) {
-                              dbItems[targetIndex]['isPicked'] = true;
-                              await FirebaseFirestore.instance
-                                  .collection('market_orders')
-                                  .doc(order.id)
-                                  .update({
-                                'status': 'prepared',
-                                'batchId': batchId,
-                                'items': dbItems,
-                                'installmentDueDay': selectedMinutes,
-                                'createdAt': Timestamp.now(),
-                                'shopName': currentShopName,
-                                'shopPhone': currentShopPhone,
-                                'shopLatitude': shopLat,
-                                'shopLongitude': shopLng,
-                              });
-                            } else {
-                              Map<String, dynamic> newOrderData =
-                                  Map<String, dynamic>.from(orderData);
-
-                              Map<String, dynamic> singlePreparedItem =
-                                  Map<String, dynamic>.from(
-                                    dbItems[targetIndex],
-                                  );
-                              singlePreparedItem['quantity'] = 1;
-                              singlePreparedItem['isPicked'] = true;
-
-                              newOrderData['status'] = 'prepared';
-                              newOrderData['batchId'] = batchId;
-                              newOrderData['installmentDueDay'] =
-                                  selectedMinutes;
-                              newOrderData['items'] = [singlePreparedItem];
-                              newOrderData['createdAt'] = Timestamp.now();
-                              newOrderData['shopName'] = currentShopName;
-                              newOrderData['shopPhone'] = currentShopPhone;
-                              newOrderData['shopLatitude'] = shopLat;
-                              newOrderData['shopLongitude'] = shopLng;
-
-                              var newDoc = await FirebaseFirestore.instance
-                                  .collection('market_orders')
-                                  .add(newOrderData);
-                              targetOrderId = newDoc.id;
-
-                              if (currentQty > 1) {
-                                dbItems[targetIndex]['quantity'] =
-                                    currentQty - 1;
-                              } else {
-                                dbItems.removeAt(targetIndex);
-                              }
-
-                              await FirebaseFirestore.instance
-                                  .collection('market_orders')
-                                  .doc(order.id)
-                                  .update({
-                                'items': dbItems,
-                              });
-                            }
-
-                            if (customerPhone.isNotEmpty) {
-                              await FirebaseFirestore.instance
-                                  .collection('customer_notifications')
-                                  .add({
-                                'title': 'تمت الموافقة على القسط 🎉',
-                                'body':
-                                    'تمت الموافقة على ($partName) من $currentShopName. افتح التطبيق لمشاهدة الجدول.',
-                                'customerPhone': customerPhone,
-                                'type': 'installment_approval',
-                                'orderId': targetOrderId,
-                                'createdAt': Timestamp.now(),
-                              });
-                            }
-                          }
-                        }
-                        Get.snackbar(
-                          'اكتمل التجهيز',
-                          'تم التجهيز وإرسال معلومات العقد للزبون بنجاح',
-                          backgroundColor: Colors.green,
-                          colorText: Colors.white,
-                        );
-                      } catch (e) {
-                        Get.snackbar(
-                          'خطأ',
-                          'حدث خطأ أثناء النقل',
-                          backgroundColor: Colors.red,
-                          colorText: Colors.white,
-                        );
-                      }
+                      await _requestPreparation(
+                        mode: 'installment',
+                        orders: orderDocs,
+                        selected: orderDocs,
+                        itemName: partName,
+                        dueDay: selectedMinutes,
+                      );
                     },
                   );
                 },
@@ -859,21 +710,53 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
               }
 
               var displayedOrders = controller.incomingOrders.where((doc) {
-                var data = doc.data() as Map<String, dynamic>;
+                var data = doc.data();
                 String status = data['status'] ?? 'pending';
                 String orderType = data['orderType'] ?? 'cash';
 
                 bool isStatusMatch = widget.isPreparedTab
-                    ? (status == 'prepared')
+                    ? (status == 'prepared' ||
+                        (orderType == 'installment' && ['delivered', 'completed'].contains(status)))
                     : (status == 'pending' || status == 'accepted');
                 bool isTypeMatch =
                     (_selectedSubTab == 0 && orderType != 'installment') ||
                         (_selectedSubTab == 1 && orderType == 'installment');
 
-                return isStatusMatch && isTypeMatch;
+                final batch = data['fulfillmentBatchId'];
+                final inTrackedBatch = orderType != 'installment' &&
+                    batch is String && batch.isNotEmpty;
+                final showTrackedOrder = const [
+                  'pending', 'accepted', 'prepared', 'out_of_stock', 'delivered', 'completed',
+                ].contains(status);
+                return isTypeMatch && (inTrackedBatch ? showTrackedOrder : isStatusMatch);
               }).toList();
 
-              if (displayedOrders.isEmpty) {
+              Map<String, List<dynamic>> groupedOrders = {};
+              for (var doc in displayedOrders) {
+                var data = doc.data();
+                String phone =
+                    data['customerPhone'] ?? data['technicianPhone'] ?? 'unknown';
+                final batch = data['fulfillmentBatchId'];
+                final submission = data['cartSubmissionId'];
+                final uniqueKey = batch is String && batch.isNotEmpty
+                    ? 'batch:$batch'
+                    : submission is String && submission.isNotEmpty
+                    ? '${data['customerUid']}_$submission'
+                    : (phone == 'unknown' ? doc.id : phone);
+
+                if (!groupedOrders.containsKey(uniqueKey)) {
+                  groupedOrders[uniqueKey] = [];
+                }
+                groupedOrders[uniqueKey]!.add(doc);
+              }
+              final groupedList = groupedOrders.entries.where((group) {
+                if (!group.key.startsWith('batch:')) return true;
+                final active = group.value.any((doc) =>
+                    const ['pending', 'accepted'].contains(doc.data()['status']));
+                return widget.isPreparedTab ? !active : active;
+              }).toList();
+
+              if (groupedList.isEmpty) {
                 return Center(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -895,39 +778,28 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                 );
               }
 
-              Map<String, List<dynamic>> groupedOrders = {};
-              for (var doc in displayedOrders) {
-                var data = doc.data() as Map<String, dynamic>;
-                String phone =
-                    data['customerPhone'] ?? data['technicianPhone'] ?? 'unknown';
-                String uniqueKey = phone;
 
-                if (!groupedOrders.containsKey(uniqueKey)) {
-                  groupedOrders[uniqueKey] = [];
-                }
-                groupedOrders[uniqueKey]!.add(doc);
-              }
-              var groupedList = groupedOrders.entries.toList();
 
               return ListView.builder(
                 padding: const EdgeInsets.all(12),
                 itemCount: groupedList.length,
                 itemBuilder: (context, index) {
                   var group = groupedList[index];
-                  String shopPhone = group.key.split('_')[0];
+                  final firstOrder = group.value.first.data() as Map<String, dynamic>;
+                  final shopPhone = (firstOrder['customerPhone'] ?? firstOrder['technicianPhone'] ?? '').toString();
                   List<dynamic> shopOrders = group.value;
                   bool isInstallmentTab = _selectedSubTab == 1;
 
                   if (widget.isPreparedTab && isInstallmentTab) {
                     return InstallmentScheduleScreen(
                       orderId: shopOrders.first.id,
-                      shopPhone: shopPhone,
                     );
                   }
 
                   var firstOrderData =
                       shopOrders.first.data() as Map<String, dynamic>;
                   String firstDocId = shopOrders.first.id.toString();
+                  final batchId = firstOrderData['fulfillmentBatchId'];
 
              // 🌟 توليد كود فريد مستحيل التكرار مشتق من رقم هاتف الزبون 🌟
                   String uniqueCustomerCode = _generateUniqueCustomerCode(shopPhone, firstDocId);
@@ -945,7 +817,7 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                   // 🌟 يظهر فقط: "الزبون: #الكود" وتحتها "البيانات والموقع محفوظة لدى الإدارة" 🌟
                   String headerTitle = isInstallmentTab
                       ? realCustomerName
-                      : "الزبون: #$uniqueCustomerCode";
+                      : batchId is String ? 'طلب الزبون' : 'الزبون: #$uniqueCustomerCode';
                   String headerSubtitle = isInstallmentTab
                       ? realAddress
                       : "البيانات والموقع محفوظة لدى الإدارة";
@@ -979,6 +851,7 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                           : const Color(0xFF0083B0));
 
                   return Container(
+                    key: ValueKey(group.key),
                     margin: const EdgeInsets.only(bottom: 20),
                     decoration: BoxDecoration(
                       color: Colors.white,
@@ -1037,6 +910,17 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                             color: Color(0xFF0A1A2F),
                                           ),
                                         ),
+                                        if (batchId is String) ...[
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              border: Border.all(color: activeColor),
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: Text('#$batchId', textDirection: TextDirection.ltr),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                     const SizedBox(height: 4),
@@ -1085,7 +969,30 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                   itemIndex++) {
                                 var item = items[itemIndex];
                                 String itemName = item['name'] ?? 'غير محدد';
-                                bool isItemPicked = item['isPicked'] ?? false;
+                                final offerId = item['offerId'];
+                                final lineKey = offerId is String && offerId.isNotEmpty
+                                    ? 'offer:$offerId'
+                                    : 'legacy:$itemIndex';
+                                final marks = orderData['merchantPreparedLines'];
+                                final unavailableMarks = orderData['merchantOutOfStockLines'];
+                                final unavailable = unavailableMarks is Map &&
+                                    unavailableMarks[lineKey] == true;
+                                final wasSelected = item['isPicked'] == true;
+                                final isItemPicked = isInstallmentTab
+                                    ? wasSelected
+                                    : !unavailable &&
+                                        (const ['prepared', 'delivered', 'completed']
+                                            .contains(orderData['status']) ||
+                                        (marks is Map && marks[lineKey] == true));
+                                if (!isInstallmentTab) {
+                                  item = {
+                                    ...item as Map,
+                                    'isPicked': isItemPicked,
+                                    'outOfStock': unavailable,
+                                    'awaitingMerchantCommit':
+                                        wasSelected && !isItemPicked,
+                                  };
+                                }
                                 int qty = (item['quantity'] as num?)?.toInt() ?? 1;
 
                                 if (isInstallmentTab && !widget.isPreparedTab) {
@@ -1099,7 +1006,12 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                     orderDocsForItems[mergeKey] = [order];
                                   }
                                 } else {
-                                  String mergeKey = "${itemName}_$isItemPicked";
+                                  final mergeKey = (
+                                    item['offerId'] ?? itemName,
+                                    isItemPicked,
+                                    unavailable,
+                                    item['awaitingMerchantCommit'] == true,
+                                  ).toString();
                                   if (mergedItems.containsKey(mergeKey)) {
                                     int currentQty =
                                         (mergedItems[mergeKey]!['quantity']
@@ -1125,12 +1037,10 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                 mergedItems[key]!,
                                 orderDocsForItems[key]!,
                                 widget.isPreparedTab,
-                                shopOrders,
                                 isInstallmentTab,
                               );
                             }).toList();
 
-                            PageController pageController = PageController();
                             RxInt currentPage = 0.obs;
 
                             double maxCardHeight = 280;
@@ -1201,7 +1111,9 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                         ),
                                         child: itemsList.length > 1
                                             ? PageView(
-                                                controller: pageController,
+                                                key: PageStorageKey(
+                                                  'merchant-pages:${group.key}:${widget.isPreparedTab}',
+                                                ),
                                                 physics:
                                                     const BouncingScrollPhysics(),
                                                 onPageChanged: (index) =>
@@ -1365,317 +1277,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                         ),
                                       ],
 
-                                      if (!widget.isPreparedTab &&
-                                          isInstallmentTab) ...[
-                                        const SizedBox(height: 10),
-                                        SizedBox(
-                                          width: double.infinity,
-                                          child: ElevatedButton.icon(
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor:
-                                                  Colors.red.shade50,
-                                              foregroundColor:
-                                                  Colors.red.shade700,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                vertical: 10,
-                                              ),
-                                              elevation: 0,
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                                side: BorderSide(
-                                                  color: Colors.red.shade200,
-                                                ),
-                                              ),
-                                            ),
-                                            onPressed: () {
-                                              Get.defaultDialog(
-                                                title: "تأكيد الحذف",
-                                                titleStyle: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Colors.red,
-                                                  fontSize: 18,
-                                                ),
-                                                middleText:
-                                                    "هل أنت متأكد من حذف هذه القطعة الظاهرة حالياً فقط؟",
-                                                textConfirm: "نعم، احذف",
-                                                textCancel: "إلغاء",
-                                                confirmTextColor: Colors.white,
-                                                buttonColor: Colors.red,
-                                                cancelTextColor: Colors.black87,
-                                                radius: 12,
-                                                onConfirm: () async {
-                                                  Get.back();
-                                                  try {
-                                                    if (mergedKeys.isEmpty) {
-                                                      return;
-                                                    }
-                                                    int currentIndex =
-                                                        currentPage.value;
-                                                    if (currentIndex >=
-                                                        mergedKeys.length) {
-                                                      currentIndex = 0;
-                                                    }
-
-                                                    String activeKey =
-                                                        mergedKeys[currentIndex];
-                                                    var targetItemData =
-                                                        mergedItems[activeKey]!;
-                                                    var targetOrderDocs =
-                                                        orderDocsForItems[
-                                                            activeKey]!;
-                                                    String partName =
-                                                        targetItemData['name'] ??
-                                                            '';
-
-                                                    for (var orderDoc
-                                                        in targetOrderDocs) {
-                                                      var orderDocSnap =
-                                                          await FirebaseFirestore
-                                                              .instance
-                                                              .collection(
-                                                                'market_orders',
-                                                              )
-                                                              .doc(orderDoc.id)
-                                                              .get();
-                                                      if (!orderDocSnap.exists) {
-                                                        continue;
-                                                      }
-
-                                                      var orderData =
-                                                          orderDocSnap.data()
-                                                              as Map<String,
-                                                                  dynamic>;
-                                                      List<dynamic> dbItems =
-                                                          List.from(
-                                                        orderData['items'] ??
-                                                            [],
-                                                      );
-
-                                                      int targetIndex = -1;
-                                                      for (int i = 0;
-                                                          i < dbItems.length;
-                                                          i++) {
-                                                        if (dbItems[i]['name'] ==
-                                                            partName) {
-                                                          targetIndex = i;
-                                                          break;
-                                                        }
-                                                      }
-
-                                                      if (targetIndex != -1) {
-                                                        int currentQty = (dbItems[
-                                                                        targetIndex]
-                                                                    ['quantity']
-                                                                as num?)
-                                                            ?.toInt() ??
-                                                            1;
-                                                        if (currentQty > 1) {
-                                                          dbItems[targetIndex]
-                                                                  ['quantity'] =
-                                                              currentQty - 1;
-                                                          await FirebaseFirestore
-                                                              .instance
-                                                              .collection(
-                                                                'market_orders',
-                                                              )
-                                                              .doc(orderDoc.id)
-                                                              .update({
-                                                            'items': dbItems,
-                                                          });
-                                                        } else {
-                                                          dbItems.removeAt(
-                                                            targetIndex,
-                                                          );
-                                                          if (dbItems.isEmpty) {
-                                                            var notifs =
-                                                                await FirebaseFirestore
-                                                                    .instance
-                                                                    .collection(
-                                                                      'company_notifications',
-                                                                    )
-                                                                    .where(
-                                                                      'orderId',
-                                                                      isEqualTo:
-                                                                          orderDoc
-                                                                              .id,
-                                                                    )
-                                                                    .get();
-                                                            for (var notifDoc
-                                                                in notifs
-                                                                    .docs) {
-                                                              await notifDoc
-                                                                  .reference
-                                                                  .delete();
-                                                            }
-                                                            await FirebaseFirestore
-                                                                .instance
-                                                                .collection(
-                                                                  'market_orders',
-                                                                )
-                                                                .doc(
-                                                                  orderDoc.id,
-                                                                )
-                                                                .delete();
-                                                          } else {
-                                                            await FirebaseFirestore
-                                                                .instance
-                                                                .collection(
-                                                                  'market_orders',
-                                                                )
-                                                                .doc(
-                                                                  orderDoc.id,
-                                                                )
-                                                                .update({
-                                                              'items': dbItems,
-                                                            });
-                                                          }
-                                                        }
-                                                      }
-                                                    }
-                                                    Get.snackbar(
-                                                      'نجاح',
-                                                      'تم حذف القطعة الظاهرة بنجاح',
-                                                      backgroundColor:
-                                                          Colors.green,
-                                                      colorText: Colors.white,
-                                                    );
-                                                  } catch (e) {
-                                                    Get.snackbar(
-                                                      'خطأ',
-                                                      'حدث خطأ أثناء محاولة الحذف',
-                                                      backgroundColor:
-                                                          Colors.red,
-                                                      colorText: Colors.white,
-                                                    );
-                                                  }
-                                                },
-                                              );
-                                            },
-                                            icon: const Icon(
-                                              Icons.delete_outline,
-                                              size: 20,
-                                            ),
-                                            label: const Text(
-                                              "حذف هذه القطعة",
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 14,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-
-                                      if (!widget.isPreparedTab &&
-                                          !isInstallmentTab) ...[
-                                        SizedBox(
-                                          width: double.infinity,
-                                          child: ElevatedButton.icon(
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor:
-                                                  Colors.red.shade50,
-                                              foregroundColor:
-                                                  Colors.red.shade700,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                vertical: 12,
-                                              ),
-                                              elevation: 0,
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                                side: BorderSide(
-                                                  color: Colors.red.shade200,
-                                                ),
-                                              ),
-                                            ),
-                                            onPressed: () {
-                                              Get.defaultDialog(
-                                                title: "تأكيد الحذف",
-                                                titleStyle: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Colors.red,
-                                                  fontSize: 18,
-                                                ),
-                                                middleText:
-                                                    "هل أنت متأكد من حذف هذا الطلب بالكامل بجميع قطعه؟",
-                                                textConfirm: "حذف",
-                                                textCancel: "إلغاء",
-                                                confirmTextColor: Colors.white,
-                                                buttonColor: Colors.red,
-                                                cancelTextColor: Colors.black87,
-                                                radius: 12,
-                                                onConfirm: () async {
-                                                  Get.back();
-                                                  try {
-                                                    List<Future> deletes = [];
-                                                    for (var order
-                                                        in shopOrders) {
-                                                      var notifs =
-                                                          await FirebaseFirestore
-                                                              .instance
-                                                              .collection(
-                                                                'company_notifications',
-                                                              )
-                                                              .where(
-                                                                'orderId',
-                                                                isEqualTo:
-                                                                    order.id,
-                                                              )
-                                                              .get();
-                                                      for (var doc
-                                                          in notifs.docs) {
-                                                        deletes.add(
-                                                          doc.reference
-                                                              .delete(),
-                                                        );
-                                                      }
-                                                      deletes.add(
-                                                        FirebaseFirestore
-                                                            .instance
-                                                            .collection(
-                                                              'market_orders',
-                                                            )
-                                                            .doc(order.id)
-                                                            .delete(),
-                                                      );
-                                                    }
-                                                    await Future.wait(deletes);
-                                                    Get.snackbar(
-                                                      'نجاح',
-                                                      'تم حذف الطلب وإشعاراته بنجاح',
-                                                      backgroundColor:
-                                                          Colors.green,
-                                                      colorText: Colors.white,
-                                                    );
-                                                  } catch (e) {
-                                                    Get.snackbar(
-                                                      'خطأ',
-                                                      'حدث خطأ أثناء محاولة الحذف',
-                                                      backgroundColor:
-                                                          Colors.red,
-                                                      colorText: Colors.white,
-                                                    );
-                                                  }
-                                                },
-                                              );
-                                            },
-                                            icon: const Icon(
-                                              Icons.delete_forever,
-                                              size: 20,
-                                            ),
-                                            label: const Text(
-                                              "حذف الطلب",
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 15,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                      if (!widget.isPreparedTab)
+                                        _orderStatusButton(shopOrders, 'rejected'),
 
                                       if (widget.isPreparedTab) ...[
                                         if (isInstallmentTab) ...[
@@ -1703,7 +1306,6 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                                       InstallmentScheduleScreen(
                                                     orderId:
                                                         shopOrders.first.id,
-                                                    shopPhone: shopPhone,
                                                   ),
                                                 );
                                               },
@@ -1722,103 +1324,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                           ),
                                           const SizedBox(height: 10),
                                         ],
-                                        SizedBox(
-                                          width: double.infinity,
-                                          child: ElevatedButton.icon(
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor:
-                                                  Colors.red.shade50,
-                                              foregroundColor:
-                                                  Colors.red.shade700,
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                vertical: 12,
-                                              ),
-                                              elevation: 0,
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                                side: BorderSide(
-                                                  color: Colors.red.shade200,
-                                                ),
-                                              ),
-                                            ),
-                                            onPressed: () {
-                                              Get.defaultDialog(
-                                                title: "تأكيد الحذف",
-                                                titleStyle: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Colors.red,
-                                                  fontSize: 18,
-                                                ),
-                                                middleText:
-                                                    "هل أنت متأكد من حذف الحاوية بالكامل بجميع قطعها؟",
-                                                textConfirm: "حذف الكل",
-                                                textCancel: "إلغاء",
-                                                confirmTextColor: Colors.white,
-                                                buttonColor: Colors.red,
-                                                cancelTextColor: Colors.black87,
-                                                radius: 12,
-                                                onConfirm: () async {
-                                                  Get.back();
-                                                  try {
-                                                    List<Future> deletes = [];
-                                                    for (var order
-                                                        in shopOrders) {
-                                                      var notifs =
-                                                          await FirebaseFirestore
-                                                              .instance
-                                                              .collection(
-                                                                'company_notifications',
-                                                              )
-                                                              .where(
-                                                                'orderId',
-                                                                isEqualTo:
-                                                                    order.id,
-                                                              )
-                                                              .get();
-                                                      for (var doc
-                                                          in notifs.docs) {
-                                                        deletes.add(
-                                                          doc.reference
-                                                              .delete(),
-                                                        );
-                                                      }
-                                                      deletes.add(
-                                                        FirebaseFirestore
-                                                            .instance
-                                                            .collection(
-                                                              'market_orders',
-                                                            )
-                                                            .doc(order.id)
-                                                            .delete(),
-                                                      );
-                                                    }
-                                                    await Future.wait(deletes);
-                                                    Get.snackbar(
-                                                      'نجاح',
-                                                      'تم حذف الحاوية وإشعاراتها بنجاح',
-                                                      backgroundColor:
-                                                          Colors.green,
-                                                      colorText: Colors.white,
-                                                    );
-                                                  } catch (e) {}
-                                                },
-                                              );
-                                            },
-                                            icon: const Icon(
-                                              Icons.delete_forever,
-                                              size: 20,
-                                            ),
-                                            label: const Text(
-                                              "حذف الحاوية بالكامل",
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 15,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
+                                        if (!isInstallmentTab)
+                                          _orderStatusButton(shopOrders, 'delivered'),
                                       ],
                                     ],
                                   ),

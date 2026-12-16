@@ -1,12 +1,10 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
 import '../../controller/orders_controller.dart';
+import 'product_photo_picker.dart';
 import 'ai_phone_catalog_specs.dart';
 
 // 🌟 كلاس تنسيق الأرقام (الفوارز) نضعه هنا مرة واحدة ليتم استخدامه في الإضافة والتعديل
@@ -136,8 +134,8 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
   String ram = '';
   String internalStorage = '';
 
-  File? selectedImage;
-  bool showImageOptions = false;
+  List<ProductPhoto> photos = [];
+  bool photoBusy = false;
   bool isPublishing = false;
   
   // 🌟 0 = هاتف، 1 = جهاز كهربائي، 2 = اكسسوار 🌟
@@ -318,43 +316,14 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                     ),
                   const SizedBox(height: 10),
 
-                  GestureDetector(
-                    onTap: () {
-                      if (selectedImage == null) setState(() => showImageOptions = !showImageOptions);
-                    },
-                    child: Container(
-                      height: 140, width: double.infinity,
-                      decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(12), border: Border.all(color: selectedImage == null ? Colors.red.shade300 : Colors.grey.shade300, width: 1.5)),
-                      child: selectedImage != null
-                          ? Stack(fit: StackFit.expand, children: [
-                              ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.file(selectedImage!, fit: BoxFit.contain)), 
-                              Positioned(top: 5, left: 5, child: InkWell(onTap: () => setState(() => selectedImage = null), child: Container(padding: const EdgeInsets.all(4), decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle), child: const Icon(Icons.close, color: Colors.white, size: 16))))
-                            ])
-                          : showImageOptions
-                              ? Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceEvenly, 
-                                  children: [
-                                    InkWell(
-                                      onTap: () async { 
-                                        final pickedFile = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 60, maxWidth: 800); 
-                                        if (pickedFile != null) setState(() { selectedImage = File(pickedFile.path); showImageOptions = false; }); 
-                                      }, 
-                                      child: const Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.photo_library, color: Colors.blue, size: 30), SizedBox(height: 5), Text("استوديو", style: TextStyle(color: Colors.blue, fontSize: 12))])
-                                    ), 
-                                    Container(width: 1, height: 50, color: Colors.grey.shade300), 
-                                    InkWell(
-                                      onTap: () async { 
-                                        final pickedFile = await ImagePicker().pickImage(source: ImageSource.camera, imageQuality: 60, maxWidth: 800); 
-                                        if (pickedFile != null) setState(() { selectedImage = File(pickedFile.path); showImageOptions = false; }); 
-                                      }, 
-                                      child: const Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.camera_alt, color: Colors.green, size: 30), SizedBox(height: 5), Text("كاميرا", style: TextStyle(color: Colors.green, fontSize: 12))])
-                                    )
-                                  ]
-                                )
-                              : const Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.camera_alt_outlined, size: 28, color: Colors.red), SizedBox(height: 5), Text("التقاط صورة (إجباري)", style: TextStyle(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold))]),
-                    ),
+                  ProductPhotoPicker(
+                    key: const ValueKey('published-product-photo'),
+                    enabled: !isPublishing,
+                    photos: photos,
+                    onChanged: (value) => setState(() => photos = value),
+                    onBusyChanged: (busy) => setState(() => photoBusy = busy),
                   ),
-                  const SizedBox(height: 15),
+                  const SizedBox(height: 8),
 
                   buildToolField(
                     isAccessorySelected
@@ -431,12 +400,13 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                       backgroundColor: const Color(0xFF0083B0), 
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    onPressed: isPublishing ? null : () async {
+                    onPressed: isPublishing || photoBusy ? null : () async {
                       final int promoAmount = (canUsePromo && isPromoted)
                           ? (int.tryParse(promoRewardCtrl.text.replaceAll(',', '').trim()) ?? 0)
                           : 0;
 
-                      if (selectedImage == null ||
+                      final selectedPhotos = photos;
+                      if (selectedPhotos.isEmpty ||
                           toolNameCtrl.text.trim().isEmpty ||
                           priceCtrl.text.trim().isEmpty ||
                           quantityCtrl.text.trim().isEmpty ||
@@ -523,12 +493,9 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                       setState(() => isPublishing = true);
 
                       try {
-                        String imageUrl = "";
-                        String fileName = 'tools_images/${DateTime.now().millisecondsSinceEpoch}.jpg';
-                        Reference storageRef = FirebaseStorage.instance.ref().child(fileName);
-                        
-                        await storageRef.putFile(selectedImage!).timeout(const Duration(seconds: 30)); 
-                        imageUrl = await storageRef.getDownloadURL();
+                        final imageFields = productImageFields(
+                          await uploadProductPhotos(selectedPhotos),
+                        );
 
                         final String baseId = DateTime.now().millisecondsSinceEpoch.toString();
                         final String syncGroupId = publishMode == 'both' ? 'sync_$baseId' : '';
@@ -581,7 +548,7 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                             'quality': qualityCtrl.text.trim(),
                             'function': functionCtrl.text.trim(),
                             'details': detailsCtrl.text.trim(),
-                            'imagePath': imageUrl,
+                            ...imageFields,
                             'shopName': shopName,
                             'shopLogo': shopLogo,
                             'phoneNumber': phoneNumber,
@@ -602,7 +569,7 @@ void showAddToolDialog(BuildContext context, String? category, OrdersController 
                             'governorate': shopGov,
                             'supplier': shopName,
                             'quality': qualityCtrl.text.trim(),
-                            'imagePath': imageUrl,
+                            ...imageFields,
                             'isAccessory': isAccessorySelected,
                             'isInstallment': asInstallment,
                             'isPromoted': canUsePromo && isPromoted && promoAmount > 0,

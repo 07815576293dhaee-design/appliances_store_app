@@ -3,9 +3,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:get/get.dart'; 
 import 'package:flutter/rendering.dart'; 
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../controller/orders_controller.dart';
 import 'tool_card_item.dart';
+import 'merchant_product_card.dart';
 import 'add_tool_dialog.dart';
 import 'edit_tool_dialog.dart';
 
@@ -88,15 +88,17 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
                 try {
                   var notifs = await FirebaseFirestore.instance.collection('company_notifications').where('targetId', isEqualTo: docId).get();
                   for (var doc in notifs.docs) { await doc.reference.delete(); }
-                } catch (e) {}
+                } catch (_) {
+                  // Notifications do not prevent deleting the offer.
+                }
 
                 await FirebaseFirestore.instance.collection('spare_parts_new').doc(docId).delete();
                 await FirebaseFirestore.instance.collection('market_offers').doc(docId).delete();
                 await FirebaseFirestore.instance.collection('tools_inventory').doc(docId).delete();
                 await FirebaseFirestore.instance.collection('market_tools').doc(docId).delete();
                 
-                if (context.mounted) {
-                  Navigator.pop(dCtx);
+                if (mounted) {
+                  if (dCtx.mounted) Navigator.pop(dCtx);
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(categoryName == 'اكسسوارات' ? "تم حذف الاكسسوار من جميع التطبيقات بنجاح!" : "تم حذف الجهاز من جميع التطبيقات بنجاح!"), backgroundColor: Colors.red));                                                
                 }
               },
@@ -108,6 +110,63 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
     );
   }
 
+  Future<ProductPublication?> _selectPublication(
+    MerchantProduct product,
+    String title,
+  ) async {
+    final cash = product.cash;
+    final installment = product.installment;
+    if (cash == null || installment == null) return product.primary;
+    return showModalBottomSheet<ProductPublication>(
+      context: context,
+      builder: (sheetContext) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  title,
+                  style: Theme.of(sheetContext).textTheme.titleMedium,
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.payments_outlined),
+                title: const Text('العرض النقدي'),
+                onTap: () => Navigator.pop(sheetContext, cash),
+              ),
+              ListTile(
+                leading: const Icon(Icons.calendar_month_outlined),
+                title: const Text('عرض الأقساط'),
+                onTap: () => Navigator.pop(sheetContext, installment),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editProduct(MerchantProduct product) async {
+    final offer = await _selectPublication(product, 'اختَر العرض للتعديل');
+    if (!mounted || offer == null) return;
+    showEditToolDialog(
+      context,
+      offer.data,
+      offer.id,
+      widget.category,
+      controller,
+    );
+  }
+
+  Future<void> _deleteProduct(MerchantProduct product) async {
+    final offer = await _selectPublication(product, 'اختَر العرض للحذف');
+    if (!mounted || offer == null) return;
+    _confirmDelete(offer.id, widget.category ?? '');
+  }
+
   @override
   Widget build(BuildContext context) {
     final String myPhone = controller.shopPhone;
@@ -117,7 +176,7 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
       children: [
         Directionality(
           textDirection: TextDirection.rtl,
-          child: StreamBuilder<QuerySnapshot>(
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: FirebaseFirestore.instance.collection('market_offers')
                 .where('phoneNumber', isEqualTo: myPhone)
                 .snapshots(),
@@ -139,25 +198,32 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
                 );
               }
 
-         var allTools = snapshot.data!.docs.toList(); // 🌟 1. نحتفظ بنسخة من كل البيانات قبل الفلترة
-              var tools = List.from(allTools);
-              
-              tools = tools.where((doc) {
-                var data = doc.data() as Map<String, dynamic>;
-                bool itemIsAccessory = data['isAccessory'] ?? false;
-                return isAccessoryTab ? itemIsAccessory : !itemIsAccessory;
+              final allTools = snapshot.data!.docs;
+              final tools = allTools.where((doc) {
+                final accessory = doc.data()['isAccessory'] == true;
+                return accessory == isAccessoryTab;
               }).toList();
 
+              Timestamp? publishedTime(
+                QueryDocumentSnapshot<Map<String, dynamic>> doc,
+              ) {
+                final data = doc.data();
+                final time = data['createdAt'] ?? data['publishedAt'];
+                return time is Timestamp ? time : null;
+              }
+
               tools.sort((a, b) {
-                var dataA = a.data() as Map<String, dynamic>;
-                var dataB = b.data() as Map<String, dynamic>;
-                Timestamp? timeA = dataA['createdAt'] ?? dataA['publishedAt'] as Timestamp?;
-                Timestamp? timeB = dataB['createdAt'] ?? dataB['publishedAt'] as Timestamp?;
-                if (timeA == null && timeB == null) return 0;
-                if (timeA == null) return 1;
-                if (timeB == null) return -1;
-                return timeB.compareTo(timeA);
+                final first = publishedTime(a);
+                final second = publishedTime(b);
+                if (first == null) return second == null ? 0 : 1;
+                if (second == null) return -1;
+                return second.compareTo(first);
               });
+              final products = isAccessoryTab
+                  ? const <MerchantProduct>[]
+                  : MerchantProduct.group([
+                      for (final tool in tools) (id: tool.id, data: tool.data()),
+                    ]);
 
             WidgetsBinding.instance.addPostFrameCallback((_) {
                 // 1. استقبال الـ ID من أي قسم كان (أجهزة أو إكسسوارات)
@@ -168,7 +234,7 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
                   var targetTool = allTools.firstWhereOrNull((t) => t.id == targetIdToOpen);
                   
                   if (targetTool != null) {
-                    var toolData = targetTool.data() as Map<String, dynamic>;
+                    final toolData = targetTool.data();
                     
                     // تصفير كلا المتغيرين لضمان عدم تكرار الفتح التلقائي عند التمرير
                     controller.targetAutoOpenToolId = null; 
@@ -188,10 +254,20 @@ class _ToolsTabWidgetState extends State<ToolsTabWidget> {
               return ListView.builder(
                 controller: _scrollController, 
                 padding: const EdgeInsets.fromLTRB(16, 70, 16, 20),
-                itemCount: tools.length,
+                itemCount: isAccessoryTab ? tools.length : products.length,
                 itemBuilder: (context, index) {
-                  var tool = tools[index].data() as Map<String, dynamic>;
-                  String docId = tools[index].id;
+                  if (!isAccessoryTab) {
+                    final product = products[index];
+                    return MerchantProductCard(
+                      key: ValueKey(product.primary.id),
+                      product: product,
+                      onEdit: () => _editProduct(product),
+                      onDelete: () => _deleteProduct(product),
+                      onImageTap: (url) => _showFullScreenImage(context, url),
+                    );
+                  }
+                  final tool = tools[index].data();
+                  final docId = tools[index].id;
                   
                   return ToolCardItem(
                     tool: tool,

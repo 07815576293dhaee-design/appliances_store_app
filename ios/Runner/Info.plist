@@ -45,5 +45,9 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>تُستخدم الكاميرا لتصوير الجهاز الذي تريد نشره في المتجر.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يتيح الاستوديو اختيار صورة الجهاز الذي تريد نشره في المتجر.</string>
 </dict>
 </plist>

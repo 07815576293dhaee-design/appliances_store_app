@@ -118,7 +118,7 @@ void showTraderNotificationsBottomSheet({
                             // === 1. طلبات الشراء ===
                             Obx(() {
                               var pendingOrders = traderCtrl.incomingOrders.where((doc) {
-                                var data = doc.data() as Map<String, dynamic>;
+                                var data = doc.data();
                                 return data['status'] == 'pending' || data['status'] == 'accepted';
                               }).toList();
 
@@ -219,7 +219,6 @@ void showTraderNotificationsBottomSheet({
                                         trailing: const Icon(Icons.arrow_back_ios_new, size: 16),
                                   onTap: () { 
   String targetOrderId = notif['orderId'] ?? '';
-  String targetShopPhone = notif['shopPhone'] ?? '';
   
   Navigator.pop(ctx); 
 
@@ -227,7 +226,6 @@ void showTraderNotificationsBottomSheet({
     if (targetOrderId.isNotEmpty) {
       Get.to(() => InstallmentScheduleScreen(
         orderId: targetOrderId,
-        shopPhone: targetShopPhone,
       ));
     } else {
       // 🌟 تنظيف الذاكرة فقط إذا كنا سننتقل للشاشة الرئيسية 🌟

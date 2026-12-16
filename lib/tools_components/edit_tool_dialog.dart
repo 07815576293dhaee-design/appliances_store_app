@@ -1,12 +1,11 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:get/get.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import '../../controller/orders_controller.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'product_photo_gallery.dart';
+import 'product_photo_picker.dart';
 import 'add_tool_dialog.dart'; // 🌟 استدعاء كلاس ThousandsSeparatorInputFormatter
 
 void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String docId, String? category, OrdersController controller) {  
@@ -15,16 +14,6 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
     String str = value.toString().replaceAll(',', '');
     if (str.isEmpty || str == '0') return ''; 
     return str.replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]},');
-  }
-
-  Widget buildSafeImage(String imageUrl, {BoxFit fit = BoxFit.cover}) {
-    if (imageUrl.isEmpty) return const Icon(Icons.broken_image, color: Colors.grey);
-    return CachedNetworkImage(
-      imageUrl: imageUrl,
-      fit: fit,
-      placeholder: (context, url) => const Center(child: CircularProgressIndicator(color: Color(0xFF0083B0), strokeWidth: 2)),
-      errorWidget: (context, url, error) => const Icon(Icons.broken_image, color: Colors.grey),
-    );
   }
 
   final TextEditingController toolNameCtrl = TextEditingController(text: tool['toolName'] ?? tool['partName']);
@@ -44,12 +33,12 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
       category?.trim() == 'كهربائيات';
   final isPhone = !isAccessory && !isAppliance;
 
-  File? newSelectedImage;
+  final initialImageUrls = productImageUrls(tool);
+  var photos = initialImageUrls.map(ProductPhoto.fromUrl).toList();
+  bool photoBusy = false;
   bool isPublishing = false;
-  String currentImageUrl = tool['imagePath'] ?? '';
 
   bool isInstallment = tool['isInstallment'] ?? false;
-  String currentMerchantType = controller.shopData['merchantType'] ?? 'هواتف';
   final TextEditingController installmentPriceCtrl = TextEditingController(text: formatInitialNumber(tool['installmentPrice']));
   final TextEditingController monthlyInstallmentCtrl = TextEditingController(text: formatInitialNumber(tool['monthlyInstallment']));
 
@@ -100,32 +89,14 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    height: 140, width: double.infinity,
-                    decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade300, width: 1.5)),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: newSelectedImage != null 
-                              ? Image.file(newSelectedImage!, fit: BoxFit.contain)
-                              : buildSafeImage(currentImageUrl, fit: BoxFit.contain),
-                        ),
-                        Positioned(
-                          bottom: 5, right: 5,
-                          child: InkWell(
-                            onTap: () async {
-                              final pickedFile = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 60, maxWidth: 800);
-                              if (pickedFile != null) setState(() => newSelectedImage = File(pickedFile.path));
-                            },
-                            child: Container(padding: const EdgeInsets.all(8), decoration: const BoxDecoration(color: Color(0xFF0083B0), shape: BoxShape.circle), child: const Icon(Icons.edit, color: Colors.white, size: 18)),
-                          )
-                        )
-                      ]
-                    ),
+                  ProductPhotoPicker(
+                    key: const ValueKey('published-product-photo'),
+                    photos: photos,
+                    enabled: !isPublishing,
+                    onChanged: (value) => setState(() => photos = value),
+                    onBusyChanged: (busy) => setState(() => photoBusy = busy),
                   ),
-                  const SizedBox(height: 15),
+                  const SizedBox(height: 8),
 
                   buildEditField(category == 'اكسسوارات' ? "اسم الاكسسوار *" : "اسم الجهاز *", toolNameCtrl),
                   offerSearchInput(
@@ -261,7 +232,12 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                   TextButton(onPressed: isPublishing ? null : () => Navigator.pop(ctx), child: Text("إلغاء", style: TextStyle(color: isPublishing ? Colors.grey.shade400 : Colors.grey, fontWeight: FontWeight.bold))),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0083B0), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
-                    onPressed: isPublishing ? null : () async {
+                    onPressed: isPublishing || photoBusy ? null : () async {
+                      final selectedPhotos = photos;
+                      if (selectedPhotos.isEmpty && initialImageUrls.isNotEmpty) {
+                        Get.snackbar('صور المنتج', 'أضف صورة واحدة على الأقل.');
+                        return;
+                      }
                       if (toolNameCtrl.text.trim().isEmpty || priceCtrl.text.trim().isEmpty || quantityCtrl.text.trim().isEmpty) {
                          Get.snackbar('تنبيه', 'يجب ملء جميع الحقول الإجبارية', backgroundColor: Colors.red.withOpacity(0.9), colorText: Colors.white);
                          return;
@@ -325,16 +301,12 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                       setState(() => isPublishing = true); 
 
                       try {
-                        String finalImageUrl = currentImageUrl;
-                        if (newSelectedImage != null) {
-                          String fileName = 'tools_images/${DateTime.now().millisecondsSinceEpoch}.jpg';
-                          Reference storageRef = FirebaseStorage.instance.ref().child(fileName);
-                          await storageRef.putFile(newSelectedImage!).timeout(const Duration(seconds: 30)); 
-                          finalImageUrl = await storageRef.getDownloadURL();
-                        }
+                        final imageUrls = await uploadProductPhotos(selectedPhotos);
+                        final imageFields = productImageFields(imageUrls);
+                        final photosChanged = !listEquals(initialImageUrls, imageUrls);
 
                         int quantityAsInt = int.tryParse(quantityCtrl.text.replaceAll(',', '').trim()) ?? 0;
-                        String targetCategoryName = currentMerchantType.contains('كهربائيات') ? 'كهربائيات' : 'الأجهزة ';
+                        final targetCategoryName = isAppliance ? 'كهربائيات' : 'الأجهزة ';
 
                         final int updatedPromoAmount = (canUsePromo && isPromoted)
                             ? (int.tryParse(promoRewardCtrl.text.replaceAll(',', '').trim()) ?? 0)
@@ -359,7 +331,7 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                           'quality': qualityCtrl.text.trim(),
                           'function': functionCtrl.text.trim(),
                           'details': detailsCtrl.text.trim(),
-                          'isAccessory': category == 'اكسسوارات',
+                          'isAccessory': isAccessory,
                           'isInstallment': isInstallment,
                           'installmentPrice': isInstallment ? installmentPriceCtrl.text.replaceAll(',', '').trim() : "0",
                           'monthlyInstallment': isInstallment ? monthlyInstallmentCtrl.text.replaceAll(',', '').trim() : "0",
@@ -368,7 +340,7 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                           'promoReward': (canUsePromo && isPromoted) ? updatedPromoAmount : 0,
                         };
                         
-                        if (newSelectedImage != null) updatedData['imagePath'] = finalImageUrl;
+                        if (photosChanged) updatedData.addAll(imageFields);
 
                         final firestore = FirebaseFirestore.instance;
                         final market = firestore.collection('market_offers');
@@ -392,32 +364,54 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                             if (searchFields[key] != (previousAttributes[key] ?? '').toString().trim())
                               key: searchFields[key],
                         };
-                        final linkedOffers = syncGroupId.isNotEmpty && changedAttributes.isNotEmpty
-                            ? await linkedQuery.get()
-                            : null;
+                        final linkedOffers =
+                            syncGroupId.isNotEmpty ? await linkedQuery.get() : null;
 
-                        final batch = firestore.batch();
                         final merge = SetOptions(merge: true);
-                        batch.set(market.doc(docId), updatedData, merge);
-                        batch.set(inventory.doc(docId), updatedData, merge);
-                        for (final sibling in linkedOffers?.docs ?? []) {
-                          if (sibling.id == docId) continue;
-                          final data = {...sibling.data(), ...changedAttributes};
-                          final siblingSearchFields = offerSearchFields(
-                            name: (data['toolName'] ?? data['partName'] ?? currentName).toString(),
-                            brand: (data['brand'] ?? '').toString(),
-                            model: (data['model'] ?? '').toString(),
-                            capacity: (data['capacity'] ?? '').toString(),
-                            details: (data['details'] ?? '').toString(),
-                            ram: isPhone ? (data['ram'] ?? '').toString() : null,
-                            internalStorage: isPhone
-                                ? (data['internalStorage'] ?? data['capacity'] ?? '').toString()
-                                : null,
-                          );
-                          batch.set(sibling.reference, siblingSearchFields, merge);
-                          batch.set(inventory.doc(sibling.id), siblingSearchFields, merge);
-                        }
-                        await batch.commit();
+                        await firestore.runTransaction((batch) async {
+                          final previous = await batch.get(market.doc(docId));
+                          if (!previous.exists) {
+                            throw StateError('العرض لم يعد متوفراً للتعديل.');
+                          }
+                          final previousQuantity = int.tryParse(
+                            (previous.data()?['quantity'] ?? '').toString(),
+                          ) ?? 0;
+                          if (quantityAsInt <= 0 && previousQuantity > 0) {
+                            batch.set(firestore.collection('company_notifications').doc(), {
+                              'title': 'نفدت الكمية',
+                              'body': 'نفدت كمية ($currentName) وأصبح عددها صفر.',
+                              'shopPhone': myShopPhone,
+                              'partName': currentName,
+                              'tabIndex': isAccessory ? 1 : 0,
+                              'targetId': docId,
+                              'type': 'stock_empty',
+                              'createdAt': FieldValue.serverTimestamp(),
+                            });
+                          }
+                          batch.set(market.doc(docId), updatedData, merge);
+                          batch.set(inventory.doc(docId), updatedData, merge);
+                          for (final sibling in linkedOffers?.docs ?? []) {
+                            if (sibling.id == docId) continue;
+                            final data = {...sibling.data(), ...changedAttributes};
+                            final siblingSearchFields = changedAttributes.isEmpty
+                                ? <String, dynamic>{}
+                                : offerSearchFields(
+                                    name: (data['toolName'] ?? data['partName'] ?? currentName).toString(),
+                                    brand: (data['brand'] ?? '').toString(),
+                                    model: (data['model'] ?? '').toString(),
+                                    capacity: (data['capacity'] ?? '').toString(),
+                                    details: (data['details'] ?? '').toString(),
+                                    ram: isPhone ? (data['ram'] ?? '').toString() : null,
+                                    internalStorage: isPhone
+                                        ? (data['internalStorage'] ?? data['capacity'] ?? '').toString()
+                                        : null,
+                                  );
+                            if (photosChanged) siblingSearchFields.addAll(imageFields);
+                            siblingSearchFields['quantity'] = quantityAsInt;
+                            batch.set(sibling.reference, siblingSearchFields, merge);
+                            batch.set(inventory.doc(sibling.id), siblingSearchFields, merge);
+                          }
+                        });
 
                         // 🌟 مزامنة الكمية مع المنشور التوأم (النقدي/الأقساط) لنفس الجهاز في نفس المحل 🌟
                         try {
@@ -430,19 +424,31 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
 
                           for (var sDoc in siblingSnap.docs) {
                             if (sDoc.id == docId) continue;
-                            await FirebaseFirestore.instance.collection('market_offers').doc(sDoc.id).set({'quantity': quantityAsInt}, SetOptions(merge: true));
-                            await FirebaseFirestore.instance.collection('tools_inventory').doc(sDoc.id).set({'quantity': quantityAsInt}, SetOptions(merge: true));
+                            final sData = sDoc.data();
+                            if (syncGroupId.isEmpty) {
+                              final siblingIsAccessory = sData['isAccessory'] == true;
+                              final siblingIsAppliance =
+                                  sData['phoneName']?.toString().trim() == 'كهربائيات';
+                              if (siblingIsAccessory != isAccessory ||
+                                  siblingIsAppliance != isAppliance) {
+                                continue;
+                              }
+                              await market.doc(sDoc.id).set({'quantity': quantityAsInt}, merge);
+                              await inventory.doc(sDoc.id).set({'quantity': quantityAsInt}, merge);
+                            }
                             if (quantityAsInt <= 0) {
                               await FirebaseFirestore.instance.collection('spare_parts_new').doc(sDoc.id).delete();
                             } else {
-                              final sData = sDoc.data();
                               await FirebaseFirestore.instance.collection('spare_parts_new').doc(sDoc.id).set({
                                 'model_name': sData['phoneName'] ?? targetCategoryName,
                                 'part_type': sData['toolName'] ?? currentName,
                                 'price': int.tryParse((sData['price'] ?? '0').toString().replaceAll(',', '')) ?? 0,
                                 'governorate': sData['governorate'] ?? (controller.shopData['governorate'] ?? 'النجف'),
                                 'supplier': sData['shopName'] ?? '',
-                                'imagePath': sData['imagePath'] ?? finalImageUrl,
+                                if (photosChanged && syncGroupId.isNotEmpty)
+                                  ...imageFields
+                                else
+                                  ...productImageFields(productImageUrls(sData)),
                                 'isAccessory': sData['isAccessory'] == true,
                                 'isInstallment': sData['isInstallment'] == true,
                               }, SetOptions(merge: true));
@@ -452,18 +458,7 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                         
                         if (quantityAsInt <= 0) {
                           await FirebaseFirestore.instance.collection('spare_parts_new').doc(docId).delete();
-                          
-                          String shopPhoneForCompany = controller.shopPhone; 
-                          await FirebaseFirestore.instance.collection('company_notifications').add({
-                            'title': '⚠️ نفاد أداة',
-                            'body': 'الجهاز  (${toolNameCtrl.text.trim()}) أصبح عدده صفر.',
-                            'shopPhone': shopPhoneForCompany,
-                            'partName': toolNameCtrl.text.trim(),
-                            'tabIndex': 1, 
-                            'targetId': docId, 
-                            'type': 'stock_empty',
-                            'createdAt': FieldValue.serverTimestamp(),
-                          });
+
 
                           if (context.mounted) {
                             Navigator.pop(ctx);
@@ -475,8 +470,8 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                             'part_type': toolNameCtrl.text.trim(), 
                             'price': int.tryParse(priceCtrl.text.replaceAll(',', '').trim()) ?? 0,
                             'quality': qualityCtrl.text.trim(),
-                            'imagePath': finalImageUrl,
-                            'isAccessory': category == 'اكسسوارات', 
+                            ...imageFields,
+                            'isAccessory': isAccessory, 
                             'isInstallment': isInstallment,
                             'installmentPrice': isInstallment ? installmentPriceCtrl.text.replaceAll(',', '').trim() : "0",
                             'monthlyInstallment': isInstallment ? monthlyInstallmentCtrl.text.replaceAll(',', '').trim() : "0",
@@ -491,7 +486,7 @@ void showEditToolDialog(BuildContext context, Map<String, dynamic> tool, String 
                           } catch (e) {}
 
                           if (context.mounted) {
-                            Navigator.pop(ctx); 
+                            Navigator.pop(ctx);
                             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("تم حفظ التعديلات بنجاح!"), backgroundColor: Colors.green));
                           }
                         }

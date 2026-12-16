@@ -1,9 +1,11 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:appliances_store_app/widgets/animated_invoice_widget.dart';
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart'; // 👈 لإدارة التخزين (تسجيل الخروج)
 import '../main.dart';
+import '../widgets/retail_shop_session.dart';
 import 'package:get/get.dart';
 // في أعلى الملف (أضف الاستيرادين الجديدين تحت orders_controller):
 import '../controller/orders_controller.dart';
@@ -144,7 +146,9 @@ class ShopProfileScreen extends StatelessWidget {
         debugPrint("خطأ في مسح توكن الإشعارات: $e");
       }
     // 1. مسح رقم الهاتف والبيانات المؤقتة القديمة من الجهاز تماماً
+      await FirebaseAuth.instance.signOut();
       await prefs.remove('shop_phone');
+      await prefs.remove(RetailShopSession.loginUidKey);
       await prefs.remove('cached_shop_data');
       await prefs.remove('regionPrices');
       await prefs.remove('extraGovernorates');
