@@ -193,76 +193,11 @@ exports.onCompanyNotification = functions.firestore
         return messaging.send(message).catch(e => console.log("خطأ:", e));
     });
 
+// Retail commissions are recorded only by the admin sale ledger.
+// Keep the existing trigger name for an in-place update.
 exports.calculateCompanyCommissionOnOrder = functions.firestore
-    .document("market_orders/{orderId}")
-    .onCreate(async (snap, context) => {
-        const db = getDb();
-        const orderData = snap.data();
-        if (!orderData) return null;
-
-        const price = Number(orderData.price) || 0;
-        const companyPhone = orderData.companyPhone || orderData.traderPhone || orderData.sellerPhone || orderData.shopPhone; 
-        const requestedQty = Number(orderData.quantity) || 1;
-
-        if (price <= 0 || !companyPhone) return null;
-
-        const totalPrice = price * requestedQty;
-        const commissionAmount = totalPrice * 0.10; 
-
-        try {
-            const companyQuery = await db.collection('shops').where('phone', '==', companyPhone).limit(1).get();
-            if (!companyQuery.empty) {
-                const companyDocRef = companyQuery.docs[0].ref;
-
-                await db.runTransaction(async (transaction) => {
-                    const companyDoc = await transaction.get(companyDocRef);
-                    const companyData = companyDoc.data();
-
-                    let currentBalance = companyData.balance || 0; 
-                    let currentDebt = companyData.commissionDues || 0; 
-
-                    let deductedFromBalance = 0;
-                    let addedToDebt = 0;
-
-                    if (currentBalance >= commissionAmount) {
-                        currentBalance -= commissionAmount;
-                        deductedFromBalance = commissionAmount;
-                    } else {
-                        deductedFromBalance = currentBalance;
-                        addedToDebt = commissionAmount - currentBalance;
-                        currentBalance = 0; 
-                        currentDebt += addedToDebt; 
-                    }
-
-                    let isDebtLimitReached = companyData.isDebtLimitReached || false;
-                    if (currentDebt >= 50000) {
-                        isDebtLimitReached = true;
-                    }
-
-                    transaction.update(companyDocRef, {
-                        balance: currentBalance,
-                        commissionDues: currentDebt,
-                        isDebtLimitReached: isDebtLimitReached,
-                        updatedAt: FieldValue.serverTimestamp()
-                    });
-
-                    const financialRecordRef = companyDocRef.collection('financial_records').doc();
-                    transaction.set(financialRecordRef, {
-                        orderId: context.params.orderId,
-                        type: 'company_order_commission',
-                        partName: orderData.partName || 'قطعة غيار/أداة',
-                        totalPrice: totalPrice,
-                        totalCommission: commissionAmount,
-                        deductedFromBalance: deductedFromBalance,
-                        addedToDebt: addedToDebt,
-                        createdAt: FieldValue.serverTimestamp()
-                    });
-                });
-            }
-        } catch (error) { console.error('خطأ أثناء تحديث الفاتورة:', error); }
-        return null;
-    });
-
+    .document("market_orders/{orderId}").onCreate(() => null);
+exports.shopAccount = require('./shop_account').endpoint;
 // ==========================================
 // 🔹 القسم الثالث: دوال نظام الأقساط 🔹
 // ==========================================
@@ -519,3 +454,7 @@ exports.removeDelayNotificationOnPayment = functions.firestore
 // ==========================================
 // 🔹 القسم السادس: دالة خصم المخزون التلقائي 🔹
 // ==========================================
+
+const shopTracking = require('./shop_tracking');
+exports.shopTrackingHandoff = shopTracking.handoff;
+exports.shopTrackingDecision = shopTracking.decision;

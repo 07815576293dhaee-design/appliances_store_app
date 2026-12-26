@@ -1,12 +1,7 @@
 import 'package:appliances_store_app/tools_components/tools_tab_widget.dart';
 import '../widgets/trader_notifications_sheet.dart';
-import '../widgets/animated_invoice_widget.dart';
-import 'package:flutter/rendering.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../widgets/trader_orders_tab_widget.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:intl/intl.dart' hide TextDirection;
 import 'dart:convert';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -219,65 +214,6 @@ class _OrdersScreenState extends State<OrdersScreen> with TickerProviderStateMix
     );
   }
 
-  // 🌟 شارة الفاتورة المدمجة للشريط العلوي (تمنع تجميد أزرار الـ AppBar)
-  Widget _buildCompactInvoiceBadge(int currentDues, int creditLimit) {
-    bool isLimitExceeded = currentDues >= creditLimit;
-    String formattedDues = NumberFormat('#,###').format(currentDues);
-    Color mainColor = isLimitExceeded ? Colors.red.shade700 : const Color(0xFF0083B0);
-    Color bgColor = isLimitExceeded ? Colors.red.shade50 : Colors.white;
-
-    return GestureDetector(
-      onTap: () {
-        Get.to(() => ShopProfileScreen(
-          shopData: Map<String, dynamic>.from(controller.shopData),
-        ));
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(12),
-          boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 4, offset: Offset(0, 2))],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              isLimitExceeded ? Icons.warning_amber_rounded : Icons.receipt_long,
-              color: mainColor,
-              size: 18,
-            ),
-            const SizedBox(width: 6),
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  "الفاتورة",
-                  style: TextStyle(
-                    fontSize: 9,
-                    color: isLimitExceeded ? Colors.red.shade700 : Colors.grey.shade700,
-                    fontWeight: FontWeight.bold,
-                    height: 1.1,
-                  ),
-                ),
-                Text(
-                  "$formattedDues د.ع",
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: isLimitExceeded ? Colors.red.shade700 : Colors.black87,
-                    height: 1.2,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     // 🌟 انتظار اكتمال دالة _prepareScreenData قبل رسم التبويبات والأيقونات
@@ -302,9 +238,7 @@ class _OrdersScreenState extends State<OrdersScreen> with TickerProviderStateMix
       const tabCount = 4;
       int safeInitialTab = widget.initialTab >= tabCount ? 0 : widget.initialTab;
 
-      int dues = (controller.shopData['commissionDues'] as num?)?.toInt() ?? 0;
-      int limit = (controller.shopData['creditLimit'] as num?)?.toInt() ?? 50000;
-      bool isLimitExceeded = dues >= limit;
+      
 
       return DefaultTabController(
         key: ValueKey('tabs_${controller.shopPhone}_$tabCount'),
@@ -330,7 +264,7 @@ class _OrdersScreenState extends State<OrdersScreen> with TickerProviderStateMix
             // 2. منطقة الوسط (تم إزالة التوصيل)
             title: const SizedBox.shrink(),
 
-            // 3. منطقة اليسار (الإشعارات والفاتورة)
+            // 3. منطقة اليسار (الإشعارات)
             actions: [
               // --- زر الجرس (مفعل دائماً ويفتح نافذة الإشعارات فوراً عند الضغط) ---
               Center(
@@ -427,8 +361,8 @@ latestCompanyNotifs: _latestCompanyNotifs,                              onSeen: 
                   }),
                 ),
                 const Tab(
-                  text: "تم التجهيز",
-                  icon: Icon(Icons.check_circle),
+                  text: "متابعة الطلبات",
+                  icon: Icon(Icons.fact_check_outlined),
                 ),
               ],
             ),
@@ -437,12 +371,8 @@ latestCompanyNotifs: _latestCompanyNotifs,                              onSeen: 
             bottom: true,
             child: TabBarView(
               children: [
-                isLimitExceeded
-                    ? _buildLimitExceededMessage()
-                    : const ToolsTabWidget(category: 'الأجهزة '),
-                isLimitExceeded
-                    ? _buildLimitExceededMessage()
-                    : const ToolsTabWidget(category: 'اكسسوارات'),
+                const ToolsTabWidget(category: 'الأجهزة '),
+                const ToolsTabWidget(category: 'اكسسوارات'),
                 _buildProtectedOrders(),
                 _buildProtectedOrders(isPreparedTab: true),
               ],
@@ -482,28 +412,7 @@ latestCompanyNotifs: _latestCompanyNotifs,                              onSeen: 
     });
   }
 
-  Widget _buildLimitExceededMessage() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: const [
-          Icon(Icons.block, color: Colors.red, size: 80),
-          SizedBox(height: 16),
-          Text(
-            "تم إيقاف استلام الطلبات الجديدة",
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.red),
-          ),
-          SizedBox(height: 8),
-          Text(
-            "يرجى تسديد الفاتورة المستحقة لإعادة تفعيل حسابك",
-            style: TextStyle(fontSize: 14, color: Colors.grey),
-          ),
-        ],
-      ),
-    );
-  }
 }
-
 class SmartBadge extends StatefulWidget {
   final int count;
   final int tabIndex;

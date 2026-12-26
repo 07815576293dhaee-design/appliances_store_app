@@ -14,6 +14,8 @@ Future<int> prepareMarketOrders({
   required String batchId,
   bool picked = true,
   int? dueDay,
+  int? unit,
+  int? line,
 }) async {
   final token = await merchant.getIdToken();
   if (token == null || FirebaseAuth.instance.currentUser?.uid != merchant.uid) {
@@ -34,7 +36,9 @@ Future<int> prepareMarketOrders({
     request.write(jsonEncode({
       'data': {
         'operationId': operationId,
-        'mode': mode,
+        'mode': unit == null ? mode : mode + '_unit',
+        if (unit != null) 'unit': unit,
+        if (line != null) 'line': line,
         'orderIds': orderIds,
         'selectedIds': selectedIds,
         'itemName': itemName,

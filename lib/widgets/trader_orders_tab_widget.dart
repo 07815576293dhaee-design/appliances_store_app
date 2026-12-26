@@ -1,3 +1,6 @@
+import 'cash_product.dart';
+import 'cash_item_pager.dart';
+import 'shop_tracking.dart';
 import 'retail_preparation_client.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -19,8 +22,8 @@ class TraderOrdersTabWidget extends StatefulWidget {
 
 class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
   final TraderOrdersController controller = Get.find<TraderOrdersController>();
-  
-  int _selectedSubTab = 0; 
+
+  int _selectedSubTab = 0;
 
   String _generateUniqueCustomerCode(String phone, String fallbackDocId) {
     String digits = phone.replaceAll(RegExp(r'[^\d]'), '');
@@ -47,6 +50,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
     String? offerId,
     bool picked = true,
     int? dueDay,
+    int? unit,
+    int? line,
   }) async {
     if (_preparingOrders) return;
     setState(() => _preparingOrders = true);
@@ -63,6 +68,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
         batchId: DateFormat('yyyy-MM-dd_HH:mm').format(DateTime.now()),
         picked: picked,
         dueDay: dueDay,
+        unit: unit,
+        line: line,
       );
       if (mounted && prepared > 0) {
         final unavailable = mode == 'cash_out_of_stock';
@@ -77,9 +84,13 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
       }
     } catch (error) {
       if (mounted) {
-        Get.snackbar('تعذّر التجهيز',
-            error is StateError ? error.message : 'حدّث القائمة وحاول مرة ثانية.',
-            backgroundColor: Colors.red, colorText: Colors.white);
+        Get.snackbar(
+            'تعذّر التجهيز',
+            error is StateError
+                ? error.message
+                : 'حدّث القائمة وحاول مرة ثانية.',
+            backgroundColor: Colors.red,
+            colorText: Colors.white);
       }
     } finally {
       if (mounted) setState(() => _preparingOrders = false);
@@ -89,11 +100,18 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
   Widget _orderStatusButton(List<dynamic> orders, String status) {
     final delivered = status == 'delivered';
     final label = delivered ? 'تأكيد التسليم' : 'رفض الطلب';
-    final available = orders.where((doc) {
-      final current = doc.data()['status'];
-      return delivered ? current == 'prepared' :
-          ((current == 'pending' || current == 'accepted') && doc.data()['merchantPreparedLines'] == null && doc.data()['merchantOutOfStockLines'] == null && doc.data()['fulfillmentBatchId'] == null);
-    }).map<String>((doc) => doc.id as String).toList();
+    final available = orders
+        .where((doc) {
+          final current = doc.data()['status'];
+          return delivered
+              ? current == 'prepared'
+              : ((current == 'pending' || current == 'accepted') &&
+                  doc.data()['merchantPreparedLines'] == null &&
+                  doc.data()['merchantOutOfStockLines'] == null &&
+                  doc.data()['fulfillmentBatchId'] == null);
+        })
+        .map<String>((doc) => doc.id as String)
+        .toList();
     if (available.isEmpty) return const SizedBox.shrink();
     return OutlinedButton.icon(
       onPressed: () async {
@@ -105,9 +123,11 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                 ? 'تأكيد تسليم الطلبات المحددة (${available.length}).'
                 : 'تأكيد رفض الطلبات المحددة (${available.length}).'),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
                   child: const Text('تراجع')),
-              FilledButton(onPressed: () => Navigator.pop(context, true),
+              FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
                   child: Text(label)),
             ],
           ),
@@ -115,9 +135,12 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
         if (confirmed != true || !mounted) return;
         try {
           await controller.updateOrderStatus(available, status);
-          if (mounted) Get.snackbar('تم', delivered ? 'تم تأكيد التسليم.' : 'تم رفض الطلب.');
+          if (mounted)
+            Get.snackbar(
+                'تم', delivered ? 'تم تأكيد التسليم.' : 'تم رفض الطلب.');
         } catch (_) {
-          if (mounted) Get.snackbar('تعذّر تحديث الطلب', 'حدّث القائمة وحاول مرة ثانية.');
+          if (mounted)
+            Get.snackbar('تعذّر تحديث الطلب', 'حدّث القائمة وحاول مرة ثانية.');
         }
       },
       icon: Icon(delivered ? Icons.done_all : Icons.cancel_outlined),
@@ -284,7 +307,193 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
     }
     return isCircular
         ? ClipOval(child: imageWidget)
-        : ClipRRect(borderRadius: BorderRadius.circular(10), child: imageWidget);
+        : ClipRRect(
+            borderRadius: BorderRadius.circular(10), child: imageWidget);
+  }
+
+  Widget _cashCard(List<dynamic> docs, String code, String groupId) {
+    const teal = Color(0xff00645b);
+    final first = docs.first.data() as Map;
+    final created = docs
+        .map((d) => d.data()['createdAt'])
+        .whereType<Timestamp>()
+        .map((t) => t.toDate())
+        .fold<DateTime?>(null, (a, b) => a == null || b.isBefore(a) ? b : a);
+    final date = created == null
+        ? '—'
+        : DateFormat('dd/MM/yyyy', 'en_US').format(created);
+    final units = <({
+      dynamic doc,
+      Map item,
+      int index,
+      int unit,
+      bool done,
+      bool missing
+    })>[];
+    int total = 0;
+    for (final doc in docs) {
+      final data = doc.data() as Map;
+      final items = data['items'] as List? ?? [];
+      for (final entry in items.asMap().entries) {
+        final item = entry.value as Map;
+        final id = item['offerId']?.toString() ?? '';
+        final key = id.isEmpty ? 'legacy:${entry.key}' : 'offer:$id';
+        final missing = data['merchantOutOfStockLines']?[key] == true ||
+            data['status'] == 'out_of_stock';
+        final done = data['merchantPreparedLines']?[key] == true ||
+            const ['prepared', 'completed', 'delivered']
+                .contains(data['status']);
+        final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+        final removed = item['splitUnits'] as List? ?? [];
+        if (!missing) total += qty * ((item['price'] as num?)?.toInt() ?? 0);
+        for (int u = 0; u < qty + removed.length; u++) {
+          if (removed.contains(u)) continue;
+          units.add((
+            doc: doc,
+            item: item,
+            index: entry.key,
+            unit: item['unitOrdinal'] ?? u,
+            done: done,
+            missing: missing
+          ));
+        }
+      }
+    }
+    String origin(dynamic x) =>
+        x.item['unitOrigin'] ?? '${x.doc.id}:${x.index}';
+    units.sort((a, b) {
+      final c = origin(a).compareTo(origin(b));
+      return c != 0 ? c : a.unit.compareTo(b.unit);
+    });
+
+    final money = NumberFormat('#,##0', 'en_US');
+    Widget box(Widget child,
+            {Color color = Colors.white, double radius = 12}) =>
+        Container(
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+                color: color,
+                border: Border.all(color: teal),
+                borderRadius: BorderRadius.circular(radius)),
+            child: child);
+    Widget label(String text,
+            {Color color = Colors.black87, double size = 16}) =>
+        Text(text,
+            style: TextStyle(
+                color: color, fontSize: size, fontWeight: FontWeight.bold));
+    return Directionality(
+        textDirection: TextDirection.rtl,
+        child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 14),
+            child: box(
+                Column(children: [
+                  Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                          color: const Color(0xffc8f2ed),
+                          borderRadius: BorderRadius.circular(9)),
+                      child: Row(children: [
+                        Expanded(
+                            child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: label(
+                                    'الزبون #${first['fulfillmentBatchId'] ?? code}',
+                                    color: teal))),
+                        const SizedBox(width: 6),
+                        label(date, color: teal, size: 14),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.calendar_month, color: teal, size: 18)
+                      ])),
+                  CashItemPager(
+                      key: ValueKey(groupId),
+                      ids: [for (final x in units) '${origin(x)}:${x.unit}'],
+                      pending: {
+                        for (final x in units)
+                          if (!x.done && !x.missing) '${origin(x)}:${x.unit}'
+                      },
+                      builder: (_, i) {
+                        final x = units[i];
+                        final item = x.item;
+                        final split = (item['quantity'] ?? 1) > 1 ||
+                            item.containsKey('splitUnits');
+                        void act(bool missing) => _requestPreparation(
+                            mode: missing ? 'cash_out_of_stock' : 'cash',
+                            orders: [x.doc],
+                            selected: [x.doc],
+                            itemName: item['name'] ?? '',
+                            offerId: item['offerId'],
+                            unit: split ? x.unit : null,
+                            line: split ? x.index : null);
+                        return Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: box(Column(children: [
+                              CashProduct(
+                                  key: ValueKey(
+                                      (origin(x), x.unit, item['offerId'])),
+                                  item: item,
+                                  price:
+                                      money.format(item['price'] ?? 0) + ' د.ع',
+                                  photo: (url) => _buildSafeImage(url,
+                                      fit: BoxFit.contain)),
+                              const SizedBox(height: 8),
+                              if (x.done || x.missing)
+                                Container(
+                                    width: double.infinity,
+                                    alignment: Alignment.center,
+                                    padding: const EdgeInsets.all(7),
+                                    decoration: BoxDecoration(
+                                        color: x.missing
+                                            ? Colors.red.shade50
+                                            : const Color(0xffbcf6da),
+                                        borderRadius: BorderRadius.circular(8)),
+                                    child: label(
+                                        x.missing
+                                            ? 'نفدت الكمية'
+                                            : '✓ تم التجهيز',
+                                        color: x.missing ? Colors.red : teal))
+                              else
+                                Row(children: [
+                                  Expanded(
+                                      child: FilledButton(
+                                          style: FilledButton.styleFrom(
+                                              backgroundColor: teal,
+                                              shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          8))),
+                                          onPressed: _preparingOrders
+                                              ? null
+                                              : () => act(false),
+                                          child: const Text('تجهيز'))),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                      child: OutlinedButton(
+                                          style: OutlinedButton.styleFrom(
+                                              foregroundColor: Colors.red,
+                                              side: const BorderSide(
+                                                  color: Colors.red),
+                                              shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          8))),
+                                          onPressed: _preparingOrders
+                                              ? null
+                                              : () => act(true),
+                                          child: const FittedBox(
+                                              child: Text('نفدت الكمية'))))
+                                ])
+                            ])));
+                      }),
+                  const Divider(height: 22),
+                  Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        label('المبلغ الكلي', color: teal),
+                        label('${money.format(total)} د.ع', color: teal)
+                      ])
+                ]),
+                radius: 18)));
   }
 
   Widget _buildOrderPartItem(
@@ -392,7 +601,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
           const SizedBox(height: 6),
           Row(
             children: [
-              Expanded(child: Divider(color: Colors.grey.shade400, thickness: 1)),
+              Expanded(
+                  child: Divider(color: Colors.grey.shade400, thickness: 1)),
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: 10),
                 padding: const EdgeInsets.symmetric(
@@ -414,7 +624,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                   ),
                 ),
               ),
-              Expanded(child: Divider(color: Colors.grey.shade400, thickness: 1)),
+              Expanded(
+                  child: Divider(color: Colors.grey.shade400, thickness: 1)),
             ],
           ),
           const SizedBox(height: 12),
@@ -427,7 +638,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                   children: [
                     buildStatField("الصنف", modelName, Colors.blue),
                     if (!isInstallmentTab)
-                      buildStatField("العدد", "$totalItemQuantity", Colors.orange),
+                      buildStatField(
+                          "العدد", "$totalItemQuantity", Colors.orange),
                     if (isInstallmentTab)
                       buildStatField(
                         "القسط",
@@ -485,18 +697,24 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
               children: [
                 Expanded(
                   child: FilledButton(
-                    onPressed: isPicked || _preparingOrders ? null : () => _requestPreparation(
-                      mode: 'cash',
-                      orders: orderDocs,
-                      selected: orderDocs,
-                      itemName: partName,
-                      offerId: itemData['offerId'] is String ? itemData['offerId'] as String : null,
-                    ),
+                    onPressed: isPicked || _preparingOrders
+                        ? null
+                        : () => _requestPreparation(
+                              mode: 'cash',
+                              orders: orderDocs,
+                              selected: orderDocs,
+                              itemName: partName,
+                              offerId: itemData['offerId'] is String
+                                  ? itemData['offerId'] as String
+                                  : null,
+                            ),
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Text(isPicked
                           ? 'تم التجهيز'
-                          : awaitingCommit ? 'تثبيت التجهيز' : 'تم التجهيز'),
+                          : awaitingCommit
+                              ? 'تثبيت التجهيز'
+                              : 'تم التجهيز'),
                     ),
                   ),
                 ),
@@ -504,14 +722,19 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: _preparingOrders ? null : () => _requestPreparation(
-                        mode: 'cash_out_of_stock',
-                        orders: orderDocs,
-                        selected: orderDocs,
-                        itemName: partName,
-                        offerId: itemData['offerId'] is String ? itemData['offerId'] as String : null,
-                      ),
-                      style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                      onPressed: _preparingOrders
+                          ? null
+                          : () => _requestPreparation(
+                                mode: 'cash_out_of_stock',
+                                orders: orderDocs,
+                                selected: orderDocs,
+                                itemName: partName,
+                                offerId: itemData['offerId'] is String
+                                    ? itemData['offerId'] as String
+                                    : null,
+                              ),
+                      style:
+                          OutlinedButton.styleFrom(foregroundColor: Colors.red),
                       child: const FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text('نفدت الكمية'),
@@ -709,6 +932,21 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                 );
               }
 
+              if (widget.isPreparedTab && _selectedSubTab == 0) {
+                final phone = controller.shopSession?.phone;
+                if (phone == null)
+                  return const Center(child: Text('تحقق من حساب المحل'));
+                return ShopTrackingList(
+                    key: ValueKey(phone),
+                    phone: phone,
+                    orders: [
+                      for (final doc in controller.incomingOrders)
+                        {...doc.data(), 'orderId': doc.id}
+                    ],
+                    image: (source) =>
+                        _buildSafeImage(source, fit: BoxFit.contain));
+              }
+
               var displayedOrders = controller.incomingOrders.where((doc) {
                 var data = doc.data();
                 String status = data['status'] ?? 'pending';
@@ -716,7 +954,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
 
                 bool isStatusMatch = widget.isPreparedTab
                     ? (status == 'prepared' ||
-                        (orderType == 'installment' && ['delivered', 'completed'].contains(status)))
+                        (orderType == 'installment' &&
+                            ['delivered', 'completed'].contains(status)))
                     : (status == 'pending' || status == 'accepted');
                 bool isTypeMatch =
                     (_selectedSubTab == 0 && orderType != 'installment') ||
@@ -724,25 +963,33 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
 
                 final batch = data['fulfillmentBatchId'];
                 final inTrackedBatch = orderType != 'installment' &&
-                    batch is String && batch.isNotEmpty;
+                    batch is String &&
+                    batch.isNotEmpty;
                 final showTrackedOrder = const [
-                  'pending', 'accepted', 'prepared', 'out_of_stock', 'delivered', 'completed',
+                  'pending',
+                  'accepted',
+                  'prepared',
+                  'out_of_stock',
+                  'delivered',
+                  'completed',
                 ].contains(status);
-                return isTypeMatch && (inTrackedBatch ? showTrackedOrder : isStatusMatch);
+                return isTypeMatch &&
+                    (inTrackedBatch ? showTrackedOrder : isStatusMatch);
               }).toList();
 
               Map<String, List<dynamic>> groupedOrders = {};
               for (var doc in displayedOrders) {
                 var data = doc.data();
-                String phone =
-                    data['customerPhone'] ?? data['technicianPhone'] ?? 'unknown';
+                String phone = data['customerPhone'] ??
+                    data['technicianPhone'] ??
+                    'unknown';
                 final batch = data['fulfillmentBatchId'];
                 final submission = data['cartSubmissionId'];
                 final uniqueKey = batch is String && batch.isNotEmpty
                     ? 'batch:$batch'
                     : submission is String && submission.isNotEmpty
-                    ? '${data['customerUid']}_$submission'
-                    : (phone == 'unknown' ? doc.id : phone);
+                        ? '${data['customerUid']}_$submission'
+                        : (phone == 'unknown' ? doc.id : phone);
 
                 if (!groupedOrders.containsKey(uniqueKey)) {
                   groupedOrders[uniqueKey] = [];
@@ -751,8 +998,10 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
               }
               final groupedList = groupedOrders.entries.where((group) {
                 if (!group.key.startsWith('batch:')) return true;
-                final active = group.value.any((doc) =>
-                    const ['pending', 'accepted'].contains(doc.data()['status']));
+                final active = group.value.any((doc) => const [
+                      'pending',
+                      'accepted'
+                    ].contains(doc.data()['status']));
                 return widget.isPreparedTab ? !active : active;
               }).toList();
 
@@ -778,15 +1027,17 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                 );
               }
 
-
-
               return ListView.builder(
                 padding: const EdgeInsets.all(12),
                 itemCount: groupedList.length,
                 itemBuilder: (context, index) {
                   var group = groupedList[index];
-                  final firstOrder = group.value.first.data() as Map<String, dynamic>;
-                  final shopPhone = (firstOrder['customerPhone'] ?? firstOrder['technicianPhone'] ?? '').toString();
+                  final firstOrder =
+                      group.value.first.data() as Map<String, dynamic>;
+                  final shopPhone = (firstOrder['customerPhone'] ??
+                          firstOrder['technicianPhone'] ??
+                          '')
+                      .toString();
                   List<dynamic> shopOrders = group.value;
                   bool isInstallmentTab = _selectedSubTab == 1;
 
@@ -801,9 +1052,12 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                   String firstDocId = shopOrders.first.id.toString();
                   final batchId = firstOrderData['fulfillmentBatchId'];
 
-             // 🌟 توليد كود فريد مستحيل التكرار مشتق من رقم هاتف الزبون 🌟
-                  String uniqueCustomerCode = _generateUniqueCustomerCode(shopPhone, firstDocId);
+                  // 🌟 توليد كود فريد مستحيل التكرار مشتق من رقم هاتف الزبون 🌟
+                  String uniqueCustomerCode =
+                      _generateUniqueCustomerCode(shopPhone, firstDocId);
 
+                  if (!isInstallmentTab && !widget.isPreparedTab)
+                    return _cashCard(shopOrders, uniqueCustomerCode, group.key);
                   String realCustomerName = firstOrderData['customerName'] ??
                       firstOrderData['technicianName'] ??
                       'زبون جديد';
@@ -817,7 +1071,9 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                   // 🌟 يظهر فقط: "الزبون: #الكود" وتحتها "البيانات والموقع محفوظة لدى الإدارة" 🌟
                   String headerTitle = isInstallmentTab
                       ? realCustomerName
-                      : batchId is String ? 'طلب الزبون' : 'الزبون: #$uniqueCustomerCode';
+                      : batchId is String
+                          ? 'طلب الزبون'
+                          : 'الزبون: #$uniqueCustomerCode';
                   String headerSubtitle = isInstallmentTab
                       ? realAddress
                       : "البيانات والموقع محفوظة لدى الإدارة";
@@ -913,12 +1169,17 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                         if (batchId is String) ...[
                                           const SizedBox(width: 6),
                                           Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 6, vertical: 2),
                                             decoration: BoxDecoration(
-                                              border: Border.all(color: activeColor),
-                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(
+                                                  color: activeColor),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
                                             ),
-                                            child: Text('#$batchId', textDirection: TextDirection.ltr),
+                                            child: Text('#$batchId',
+                                                textDirection:
+                                                    TextDirection.ltr),
                                           ),
                                         ],
                                       ],
@@ -970,20 +1231,27 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                 var item = items[itemIndex];
                                 String itemName = item['name'] ?? 'غير محدد';
                                 final offerId = item['offerId'];
-                                final lineKey = offerId is String && offerId.isNotEmpty
-                                    ? 'offer:$offerId'
-                                    : 'legacy:$itemIndex';
-                                final marks = orderData['merchantPreparedLines'];
-                                final unavailableMarks = orderData['merchantOutOfStockLines'];
+                                final lineKey =
+                                    offerId is String && offerId.isNotEmpty
+                                        ? 'offer:$offerId'
+                                        : 'legacy:$itemIndex';
+                                final marks =
+                                    orderData['merchantPreparedLines'];
+                                final unavailableMarks =
+                                    orderData['merchantOutOfStockLines'];
                                 final unavailable = unavailableMarks is Map &&
                                     unavailableMarks[lineKey] == true;
                                 final wasSelected = item['isPicked'] == true;
                                 final isItemPicked = isInstallmentTab
                                     ? wasSelected
                                     : !unavailable &&
-                                        (const ['prepared', 'delivered', 'completed']
-                                            .contains(orderData['status']) ||
-                                        (marks is Map && marks[lineKey] == true));
+                                        (const [
+                                              'prepared',
+                                              'delivered',
+                                              'completed'
+                                            ].contains(orderData['status']) ||
+                                            (marks is Map &&
+                                                marks[lineKey] == true));
                                 if (!isInstallmentTab) {
                                   item = {
                                     ...item as Map,
@@ -993,7 +1261,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                         wasSelected && !isItemPicked,
                                   };
                                 }
-                                int qty = (item['quantity'] as num?)?.toInt() ?? 1;
+                                int qty =
+                                    (item['quantity'] as num?)?.toInt() ?? 1;
 
                                 if (isInstallmentTab && !widget.isPreparedTab) {
                                   for (int q = 0; q < qty; q++) {
@@ -1032,7 +1301,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
 
                             final List<String> mergedKeys =
                                 mergedItems.keys.toList();
-                            final List<Widget> itemsList = mergedKeys.map((key) {
+                            final List<Widget> itemsList =
+                                mergedKeys.map((key) {
                               return _buildOrderPartItem(
                                 mergedItems[key]!,
                                 orderDocsForItems[key]!,
@@ -1064,7 +1334,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                         fontWeight: FontWeight.bold,
                                         fontSize: 10,
                                       ),
-                                      contentPadding: const EdgeInsets.symmetric(
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
                                         horizontal: 2,
                                         vertical: 8,
                                       ),
@@ -1189,7 +1460,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                             if (displayPhone.isNotEmpty)
                                               Expanded(
                                                 child: ElevatedButton.icon(
-                                                  style: ElevatedButton.styleFrom(
+                                                  style:
+                                                      ElevatedButton.styleFrom(
                                                     backgroundColor:
                                                         const Color(0xFF0A1A2F),
                                                     padding: const EdgeInsets
@@ -1231,7 +1503,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                             if (lat != null && lng != null)
                                               Expanded(
                                                 child: ElevatedButton.icon(
-                                                  style: ElevatedButton.styleFrom(
+                                                  style:
+                                                      ElevatedButton.styleFrom(
                                                     backgroundColor:
                                                         Colors.white,
                                                     side: const BorderSide(
@@ -1278,7 +1551,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                       ],
 
                                       if (!widget.isPreparedTab)
-                                        _orderStatusButton(shopOrders, 'rejected'),
+                                        _orderStatusButton(
+                                            shopOrders, 'rejected'),
 
                                       if (widget.isPreparedTab) ...[
                                         if (isInstallmentTab) ...[
@@ -1325,7 +1599,8 @@ class _TraderOrdersTabWidgetState extends State<TraderOrdersTabWidget> {
                                           const SizedBox(height: 10),
                                         ],
                                         if (!isInstallmentTab)
-                                          _orderStatusButton(shopOrders, 'delivered'),
+                                          _orderStatusButton(
+                                              shopOrders, 'delivered'),
                                       ],
                                     ],
                                   ),
